@@ -373,7 +373,10 @@ const GlobalEditorOverlay = () => {
             }}
           >
           {/* Row (editor + panel). Grows from the closed editor width to the open width over the same
-              500ms progress; the full-screen spring interpolates that number to the window width. */}
+              500ms progress; the full-screen spring interpolates that number to the window width.
+              The rail never covers the card: below the width that holds the full card beside it, the
+              sidebar's rail steps aside (see RAIL_ROOM_QUERY), so the card stays page-centred and
+              keeps its measure all the way down. */}
           <Motion.div
             className="editor-row flex flex-col md:flex-row gap-4 md:gap-0 h-full pointer-events-auto w-full"
             style={{ '--editor-row-max': rowMax }}

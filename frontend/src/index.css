@@ -21,12 +21,14 @@
 
 /* The collapsed sidebar is a 64px rail from the `sm` breakpoint (Sidebar.jsx). The editor's open
    row clears that strip. Keep it while the sidebar is open too: the sidebar overlays the editor, so
-   the editor must not reflow when the sidebar is toggled. */
+   the editor must not reflow when the sidebar is toggled. It is dropped when the rail is hidden —
+   in full screen, and on a window too narrow to hold the floating card beside it (RAIL_ROOM_QUERY),
+   where the rail steps aside and the editor takes back its strip. */
 :root {
   --editor-rail-clear: 0px;
 }
 @media (min-width: 40rem) {
-  .app-shell:not([data-sidebar-fullscreen]) {
+  .app-shell:not([data-sidebar-fullscreen]):not([data-sidebar-rail-hidden]) {
     --editor-rail-clear: 4rem;
   }
 }
@@ -258,11 +260,19 @@
    --scrollbar-gutter-w: in a scrolling column, the width of its reserved scrollbar gutter
    (.editor-scrollbar keeps it even when nothing scrolls), measured by the editor. It's taken back
    out of the right padding, so the visible margins are equal on both sides and the scrollbar sits
-   inside the right margin, instead of the right side getting the padding plus the gutter. */
+   inside the right margin, instead of the right side getting the padding plus the gutter.
+   --column-shift: full screen centres the card on the window, while the page — and with it the
+   floating card — is centred on the page, half the reserved scrollbar strip to the left. Taking that
+   half back out of the left padding and adding it to the right keeps the column (metadata, title,
+   tags, typing line, toolbar) on the page's centre in both modes: the content does not slide
+   sideways when the modes switch, only the card grows around it. Faded by --fs so it follows the
+   spring, and exactly half the strip, so it becomes 0 wherever the scrollbar overlays (macOS,
+   phones). The text width is unchanged: what leaves one padding arrives in the other. */
 .editor-column {
   --column-inset: max(0px, (100% - var(--editor-card-w, calc(100% + 2px)) + 2px) / 2);
-  padding-left: calc(var(--column-inset) + var(--column-pad, 0px));
-  padding-right: max(0px, calc(var(--column-inset) + var(--column-pad, 0px) - var(--scrollbar-gutter-w, 0px)));
+  --column-shift: calc((100vw - 100cqw) * var(--fs, 0) / 2);
+  padding-left: max(0px, calc(var(--column-inset) + var(--column-pad, 0px) - var(--column-shift)));
+  padding-right: max(0px, calc(var(--column-inset) + var(--column-pad, 0px) - var(--scrollbar-gutter-w, 0px) + var(--column-shift)));
 }
 
 /* Editor row, see GlobalEditorOverlay. --editor-row-max is written per frame by the make-room

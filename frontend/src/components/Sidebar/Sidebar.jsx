@@ -8,7 +8,8 @@ import { useTabsStore } from '../../store/useTabsStore';
 import { useFoldersQuery } from '../../hooks/useNotesQuery';
 import { useCreateFolderMutation } from '../../hooks/useFolderMutations';
 import FolderTree from './FolderTree';
-import { MOBILE_QUERY } from '../../constants/breakpoints';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { MOBILE_QUERY, RAIL_ROOM_QUERY } from '../../constants/breakpoints';
 
 const Sidebar = forwardRef((props, ref) => {
   const navigate = useNavigate();
@@ -16,8 +17,11 @@ const Sidebar = forwardRef((props, ref) => {
   const isEditorFullscreen = useUIStore((s) => s.isEditorFullscreen);
   const isEditorActive = useTabsStore((s) => s.activeTabId !== 'home');
   // Full-screen editor: no icon rail on wide screens either; the sidebar only slides in from the
-  // editor's menu button, as on phones.
-  const hideRail = isEditorFullscreen && isEditorActive;
+  // editor's menu button, as on phones. The floating editor does the same on a window too narrow to
+  // hold its card beside the rail: the rail would cover the card's left edge, so it steps aside and
+  // the editor takes the strip back (see RAIL_ROOM_QUERY).
+  const isRailRoomLacking = useMediaQuery(RAIL_ROOM_QUERY);
+  const hideRail = isEditorActive && (isEditorFullscreen || isRailRoomLacking);
   const location = useLocation();
 
   const { data: folders = [] } = useFoldersQuery();

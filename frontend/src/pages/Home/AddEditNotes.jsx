@@ -1042,7 +1042,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
                     }}
                     className="inline-flex items-center px-2.5 py-0.5 bg-[#ebe0d3] border border-[#e0d2bf] shadow-xs text-stone-600 text-[13px] leading-[1.5] font-medium rounded-full shrink-0 whitespace-nowrap transition-all duration-150"
                   >
-                    <span className="text-[#e85d56] font-semibold mr-px">#</span>
+                    <span className="text-[#8a7a68] font-semibold mr-px">#</span>
                     <input
                       type="text"
                       autoFocus
@@ -1092,7 +1092,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
                   className="inline-flex items-center px-2.5 py-0.5 bg-[#ebe0d3] border border-[#e0d2bf] shadow-xs text-stone-600 text-[13px] leading-[1.5] font-medium rounded-full cursor-pointer shrink-0 whitespace-nowrap group/removetag transition-all duration-150 hover:bg-[#e4d7c8]"
                   title="Click to edit tag"
                 >
-                  <span className="text-[#e85d56] font-semibold mr-px">#</span>{tag}
+                  <span className="text-[#8a7a68] font-semibold mr-px">#</span>{tag}
                   <button
                     type="button"
                     className="overflow-hidden transition-all duration-150 ease-out flex items-center justify-center rounded-full hover:bg-black/5 w-0 opacity-0 group-hover/removetag:w-3.5 group-hover/removetag:opacity-100 group-hover/removetag:ml-1 text-stone-400 hover:text-stone-700"

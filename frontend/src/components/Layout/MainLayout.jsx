@@ -16,7 +16,7 @@ import AgentPanel from "../Agent/AgentPanel";
 import { useSearchStore } from "../../store/useSearchStore";
 import { useAgentToast } from "../../hooks/useAgentToast";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { MOBILE_QUERY, SIDEBAR_DOCK_QUERY } from "../../constants/breakpoints";
+import { MOBILE_QUERY, RAIL_ROOM_QUERY, SIDEBAR_COVERS_EDITOR_QUERY, SIDEBAR_DOCK_QUERY } from "../../constants/breakpoints";
 import { setKeyboardOverlaysContent } from "../../utils/virtualKeyboard";
 
 const MainLayout = () => {
@@ -79,6 +79,15 @@ const MainLayout = () => {
     // Below the dock width the sidebar slides over the page instead of pushing it (it would squeeze
     // the notes grid), so the page keeps only the rail's width, open or not.
     const isSidebarDocked = useMediaQuery(SIDEBAR_DOCK_QUERY);
+    // Below this the floating editor's card would run under the sidebar's rail, so the rail steps
+    // aside for it (Sidebar.jsx) and the editor stops reserving its strip (index.css).
+    const isRailRoomLacking = useMediaQuery(RAIL_ROOM_QUERY);
+    // A docked sidebar has its own 220px and the page moves over for it, so it needs no backdrop.
+    // The editor's layer is fixed and does not move over, so there the open sidebar is an overlay
+    // whenever it reaches the card: always in full screen, and on a window too narrow to leave the
+    // full floating card clear of it. Then it is dimmed like the floating sidebar it behaves as.
+    const isEditorSidebarRoomLacking = useMediaQuery(SIDEBAR_COVERS_EDITOR_QUERY);
+    const sidebarCoversEditor = isEditorActive && (isEditorFullscreen || isEditorSidebarRoomLacking);
     useEffect(() => {
         if (isEditorActive || isAgentMode || isPhoneSidebarOpen) {
             document.body.style.overflow = 'hidden';
@@ -103,6 +112,7 @@ const MainLayout = () => {
             className="app-shell relative min-h-screen min-h-dvh"
             data-sidebar-open={isSidebarOpen ? '' : undefined}
             data-sidebar-fullscreen={isEditorActive && isEditorFullscreen ? '' : undefined}
+            data-sidebar-rail-hidden={isEditorActive && isRailRoomLacking ? '' : undefined}
         >
             <ParticleBackground isPaused={isEditorActive || isAgentMode} />
             
@@ -158,9 +168,11 @@ const MainLayout = () => {
             <GlobalEditorOverlay />
             
             {/* Sidebar backdrop: wherever the sidebar floats over the page (phones, and below the dock
-                width where it would squeeze the grid). Docked, it pushes the page instead, no dim. */}
+                width where it would squeeze the grid). Docked, it pushes the page instead, no dim —
+                except over the agent chat, which is screen-wide, and over the editor while the
+                sidebar reaches its card (see sidebarCoversEditor). */}
             <div
-                className={`fixed -inset-2 bg-black/60 backdrop-blur-[2px] z-[75] ${isSidebarDocked ? "hidden" : ""} transition-all ${isSidebarOpen ? "opacity-100 pointer-events-auto duration-[250ms] ease-[cubic-bezier(0.16,1,0.3,1)]" : "opacity-0 pointer-events-none duration-200 ease-[cubic-bezier(0.2,0,0,1)]"}`}
+                className={`fixed -inset-2 bg-black/60 backdrop-blur-[2px] z-[75] ${isSidebarDocked && !isAgentMode && !sidebarCoversEditor ? "hidden" : ""} transition-all ${isSidebarOpen ? "opacity-100 pointer-events-auto duration-[250ms] ease-[cubic-bezier(0.16,1,0.3,1)]" : "opacity-0 pointer-events-none duration-200 ease-[cubic-bezier(0.2,0,0,1)]"}`}
                 onClick={toggleSidebar}
             />
 
