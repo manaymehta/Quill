@@ -32,6 +32,11 @@ export const taskDragMode = Facet.define({
 // Tags the drag's own transactions, so the plugin does not tear down its drag halfway through
 const taskDragInternal = Annotation.define();
 
+// Tags only the live preview, not the drop. The preview is the drag rearranging the text under the
+// pointer, not an edit of the note: reporting it to the app hands it a copy that is a moment old,
+// and the editor writes that copy back as a whole-document change, which ends the drag mid-move.
+export const taskDragPreview = Annotation.define();
+
 // `- [ ] text` / `- [x] text`, the GFM task form (bullets and ordered items). A task needs a space
 // (or the line end) after the closing bracket: `- [ ]word` is not a checkbox, same as GFM.
 const TASK_RE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)\[([ xX])\](?:([ \t])|$)/;
@@ -209,6 +214,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     this.onPointerMove = (event) => this.handlePointerMove(event);
     this.onPointerUp = (event) => this.handlePointerUp(event);
     this.onPointerCancel = () => this.cancelDrag();
+    this.onWindowBlur = () => this.cancelDrag();
     this.onDragKeyDown = (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -291,6 +297,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     document.addEventListener('pointerup', this.onPointerUp);
     document.addEventListener('pointercancel', this.onPointerCancel);
     document.addEventListener('keydown', this.onDragKeyDown);
+    window.addEventListener('blur', this.onWindowBlur);
 
     // 'row' lifts the row only once it really moves: pressing the grip must not blank it out
     if (mode !== 'row') this.view.dispatch({ effects: setTaskDrag.of(block) });
@@ -302,6 +309,13 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     const drag = this.drag;
     if (!drag) return;
     if (drag.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+
+    // A release the page never saw (it happened over another window) still has to end the drag at
+    // the pointer's last position, or the preview would stay frozen in the note.
+    if (drag.moved && event.buttons === 0) {
+      this.handlePointerUp({ clientY: event.clientY, pointerId: drag.pointerId });
+      return;
+    }
 
     drag.pointer = { y: event.clientY };
     if (!drag.moved) {
@@ -458,6 +472,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     document.removeEventListener('pointerup', this.onPointerUp);
     document.removeEventListener('pointercancel', this.onPointerCancel);
     document.removeEventListener('keydown', this.onDragKeyDown);
+    window.removeEventListener('blur', this.onWindowBlur);
     document.body.style.cursor = drag.prevCursor;
     document.body.style.userSelect = drag.prevUserSelect;
     this.view.dom.classList.remove('cm-task-dragging');
@@ -539,14 +554,18 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       // sliding while they make room, so the row that looks like it is under the cursor can be a
       // different one from the row that actually is, and the gaps below are measured from layout.
       const row = this.rowAtY(pointerY);
-      // A blank separator has no halves: use the nearest gap. Reading it as "above" or "below"
-      // made a drag jump over a whole paragraph when the pointer was on the blank line under it.
       if (row && row.textContent.trim() !== '') {
         const top = rowTop(row);
         const height = row.offsetHeight;
         // Below the midpoint means "after this row": its bottom edge, and the gap on that side.
         dir = pointerY < top + height / 2 ? -1 : 1;
         edge = dir < 0 ? top : top + height;
+        targetY = edge;
+      } else if (row) {
+        // A blank line is the separator that ends the block above it, so it is not a place of its
+        // own: the place under the pointer there is the start of the next block, just below it.
+        dir = 1;
+        edge = rowTop(row);
         targetY = edge;
       } else {
         // Pointer outside the painted page: fall back to CodeMirror's mapping
@@ -573,9 +592,19 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       for (const item of candidates) {
         if (item.y >= edge - 0.5 && (!best || item.y < best.y)) best = item;
       }
+      // Nothing past this edge is a place: the block is already the last thing there is (its own
+      // trailing gap is not a candidate). Stay put. Reaching back to the nearest gap above instead
+      // made the last row hop between the end of the note and the paragraph over it, every frame.
+      if (!best) return null;
     } else if (dir < 0) {
-      for (const item of candidates) {
-        if (item.y <= edge + 0.5 && (!best || item.y > best.y)) best = item;
+      // "Above" means the top of the row the pointer is on, and only that row: the nearest gap
+      // further up is across the blank line, so a nudge inside the first task used to lift the
+      // whole list past the heading.
+      const onRow = this.gapGeometry().some((item) => Math.abs(item.y - edge) < 0.5);
+      if (onRow) {
+        best = candidates.find((item) => Math.abs(item.y - edge) < 0.5) || null;
+        // The row is no place for this block (its own line, or another list's depth): stay put
+        if (!best) return null;
       }
     }
     if (!best) {
@@ -705,7 +734,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     this.view.dispatch({
       changes: plan.change,
       selection: { anchor: plan.anchor },
-      annotations: [taskDragInternal.of(true), Transaction.addToHistory.of(false)],
+      annotations: [taskDragInternal.of(true), taskDragPreview.of(true), Transaction.addToHistory.of(false)],
       effects: setTaskDrag.of(drag.block),
     });
     if (drag.mode === 'row') this.slideRows(drag, lifted, height);
@@ -795,26 +824,37 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     }
   }
 
-  // One undo step for the whole drag. The preview never enters history; restore the pre-drag state
-  // so older history is untouched, then apply the final move as the one isolated event.
+  // One undo step for the whole drag. The preview never enters history: the pre-drag text goes back
+  // as an ordinary edit, so the note and the copy the app keeps never disagree, and then the drop
+  // is written as the whole text in one history step. A small diff against the pre-drag text cannot
+  // be used here: if the app's copy lands between the rewind and the write, that diff is spliced
+  // into the wrong text and the drop ends up as a leftover preview.
   commitReorder(drag) {
     const view = this.view;
     if (view.destroyed) return;
     const originState = drag.originState;
     if (!originState) return;
     const originText = drag.originText;
-    const finalText = view.state.doc.toString();
+    const previewText = view.state.doc.toString();
+
+    // Nothing moved: the preview already ended where it started, so only the caret needs putting back
+    if (previewText === originText) {
+      view.dispatch({ selection: originState.selection });
+      return;
+    }
 
     // The preview was a pure reorder; add the blank lines the final position needs, once
     const withSeparators = addBlockSeparators(view.state.doc, drag.block);
 
-    view.setState(originState);
-    if (finalText === originText) return;
-
-    const change = minimalChange(originText, withSeparators.text);
-    if (!change) return;
+    const rewind = minimalChange(previewText, originText);
+    if (rewind) {
+      view.dispatch({
+        changes: rewind,
+        annotations: [taskDragInternal.of(true), Transaction.addToHistory.of(false)],
+      });
+    }
     view.dispatch({
-      changes: change,
+      changes: { from: 0, to: view.state.doc.length, insert: withSeparators.text },
       selection: { anchor: Math.min(withSeparators.anchor, withSeparators.text.length) },
       annotations: [taskDragInternal.of(true), isolateHistory.of('full')],
       userEvent: 'move.drop',
@@ -1065,7 +1105,8 @@ const joinListAbove = (lines, index) => {
 // Every place a block can be inserted: before a top-level block, between the items of any list (at
 // any depth, so nested tasks stay in their nested list), and the document end. Nothing lands inside
 // a paragraph. Each gap carries the indent of the line it sits on; a task only fills gaps at its
-// own indent (see `gapAllowed`).
+// own indent (see `gapAllowed`). A blank line is not a place: it is the separator that ends the
+// block above it, so the block above keeps it.
 const collectGaps = (state) => {
   const { doc } = state;
   if (!doc.length) return [{ pos: 0, indent: 0 }];

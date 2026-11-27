@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
-import { MdAdd, MdClose, MdRefresh, MdKeyboardArrowDown, MdCheckBoxOutlineBlank, MdViewSidebar, MdOutlineFolder, MdOpenInFull, MdCloseFullscreen, MdOutlineLink } from 'react-icons/md'
+import { MdAdd, MdClose, MdRefresh, MdKeyboardArrowDown, MdCheckBoxOutlineBlank, MdViewSidebar, MdOutlineFolder, MdOpenInFull, MdCloseFullscreen, MdOutlineLink, MdMoreHoriz, MdCheck } from 'react-icons/md'
 import { FaWandMagicSparkles, FaTag } from 'react-icons/fa6'
 import { RiSparkling2Fill } from 'react-icons/ri'
 import { LuUndo2, LuRedo2 } from 'react-icons/lu'
@@ -16,7 +16,7 @@ import { useKeyboardTop } from '../../utils/virtualKeyboard';
 import { useTabsStore } from '../../store/useTabsStore';
 import { useUIStore } from '../../store/useUIStore';
 import FadeTitle from '../../components/TabDock/FadeTitle';
-import { EDITOR_CARD_STYLE, EDITOR_TOOLBAR_H_PX } from '../../components/Editor/editorChrome';
+import { EDITOR_CARD_STYLE, EDITOR_TOOLBAR_H_PX, EDITOR_TOOLBAR_INSET_PX, EDITOR_TOOLBAR_LABEL_CLASS, EDITOR_TOOLBAR_COUNT_CLASS, EDITOR_TOOLBAR_COMPACT_PX, EDITOR_TOOLBAR_ICON_PX } from '../../components/Editor/editorChrome';
 import { DOCK_METRICS, DOCK_MOBILE_QUERY } from '../../components/TabDock/dockMetrics';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { BELOW_TABLET_QUERY } from '../../constants/breakpoints';
@@ -59,11 +59,11 @@ const UNDO_REDO_ARROWS = [
   'M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4',
 ];
 
-const UndoRedoMark = ({ className }) => (
+const UndoRedoMark = ({ size = 16, className }) => (
   <svg
     viewBox="0 0 24 24"
-    width="1em"
-    height="1em"
+    width={size}
+    height={size}
     fill="none"
     stroke="currentColor"
     strokeWidth="2"
@@ -80,125 +80,17 @@ const isMobileOrTouch = () =>
   typeof window !== 'undefined' &&
   (window.matchMedia('(pointer: coarse)').matches || window.matchMedia(BELOW_TABLET_QUERY).matches);
 
-
-
-const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess, showToastMessage, isActive, onToggleMockPanel, onSummaryReceived }) => {
-  const queryClient = useQueryClient();
-  const { data: folders = [] } = useFoldersQuery();
-  const [tags, setTags] = useState(noteData?.tags || []);
-  const [content, setContent] = useState(noteData?.content || "");
-  const [title, setTitle] = useState(noteData?.title || "");
-  const [folderId, setFolderId] = useState(noteData?.folderId || null);
-  const [showMovePicker, setShowMovePicker] = useState(false);
-  const isEditorFullscreen = useUIStore((s) => s.isEditorFullscreen);
-  const toggleEditorFullscreen = useUIStore((s) => s.toggleEditorFullscreen);
-  // The toolbar sizes itself from the editor's own width (container queries below), not the window:
-  // opening the side panel makes the editor narrow, and the old wide layout pushed Save/Discard
-  // outside the card on smaller desktop windows.
-  // In full screen the dock shrinks to a dot. The toolbar keeps its exact horizontal position (the
-  // dot does not move when the side panel narrows the editor): the tools stay on the left and the
-  // actions are placed on whichever side of the dot still fits, compacting when they move left.
-  const dockMetrics = useMediaQuery(DOCK_MOBILE_QUERY) ? DOCK_METRICS.mobile : DOCK_METRICS.desktop;
-  const isBelowTablet = useMediaQuery(BELOW_TABLET_QUERY);
-  const toolbarCardH = isBelowTablet ? EDITOR_TOOLBAR_H_PX.phone : EDITOR_TOOLBAR_H_PX.desktop;
-  const isMobileOrTouchScreen = useMediaQuery('(pointer: coarse)') || isBelowTablet;
-  const toolbarHeight = toolbarCardH;
-  const dotSlotWidth = dockMetrics.height[1] + 16;
-  const toolbarRef = useRef(null);
-  const [toolbarDot, setToolbarDot] = useState({ active: false, side: 'right', actionsRight: 0, tight: false });
-  useLayoutEffect(() => {
-    const el = toolbarRef.current;
-    if (!el) return undefined;
-    const measure = () => {
-      if (!isEditorFullscreen || isBelowTablet) {
-        setToolbarDot((prev) => (prev.active ? { active: false, side: 'right', actionsRight: 0, tight: false } : prev));
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      const cs = getComputedStyle(el);
-      const padLeft = parseFloat(cs.paddingLeft) || 0;
-      const padRight = parseFloat(cs.paddingRight) || 0;
-      const contentLeft = rect.left + padLeft;
-      const contentWidth = rect.width - padLeft - padRight;
-      const dotCenterBorder = window.innerWidth / 2 - rect.left;
-      const dotWidth = dockMetrics.height[1];
-      const inside = dotCenterBorder - dotWidth / 2 >= 0 && dotCenterBorder + dotWidth / 2 <= rect.width;
-      if (!inside) {
-        setToolbarDot((prev) => (prev.active ? { active: false, side: 'right', actionsRight: 0, tight: false } : prev));
-        return;
-      }
-      const dotCenter = window.innerWidth / 2 - contentLeft;
-      const slotLeft = dotCenter - dotSlotWidth / 2;
-      const slotRight = dotCenter + dotSlotWidth / 2;
-      // Progressive, hysteretic: keep the actions on the right until the compact version really
-      // cannot fit; only then move them left of the dot. Labels/word count drop before the buttons
-      // move, so a width change doesn't make the whole action group jump for no reason.
-      const compact = contentWidth < 660; // the same content width as @min-[660px]
-      const rightSpace = contentWidth - slotRight;
-      const minRight = 148;  // compact actions (140) + a gap
-      const wideRight = 270; // full actions (262) + the dot's own slot margin
-      setToolbarDot((prev) => {
-        const wasLeft = prev.active && prev.side === 'left';
-        const actionsAtRight = wasLeft ? rightSpace >= minRight + 16 : rightSpace >= minRight;
-        const tight = compact ? true : !(rightSpace >= wideRight);
-        const side = actionsAtRight ? 'right' : 'left';
-        const actionsRight = side === 'left' ? (contentWidth - slotLeft) + padRight : 0;
-        const next = { active: true, side, actionsRight, tight };
-        return prev.active === next.active
-          && prev.side === next.side
-          && Math.abs(prev.actionsRight - next.actionsRight) < 0.5
-          && prev.tight === next.tight
-          ? prev
-          : next;
-      });
-    };
-    measure();
-    // Border box: the toolbar's content box can stay the same while its side inset (the column
-    // padding that keeps the text measure centred) grows in full screen. Watching the content box
-    // left the old right offset in place, pushing the actions out to the card edge.
-    const observer = new ResizeObserver(measure);
-    observer.observe(el, { box: 'border-box' });
-    window.addEventListener('resize', measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, [isEditorFullscreen, isBelowTablet, dotSlotWidth, dockMetrics.height]);
-  const [error, setError] = useState("")
-  const [isSummarizing, setIsSummarizing] = useState(false);
-  const [tagInputValue, setTagInputValue] = useState("");
-  const [editingTagIndex, setEditingTagIndex] = useState(null);
-  const [editingTagValue, setEditingTagValue] = useState("");
-
-  // Ref to the CodeMirror editor view for programmatic focus
-  const cmViewRef = useRef(null);
-
-  // Undo / redo pill: the trigger after Panel toggles it, and it stays open while you undo/redo.
-  // Local state (not a store) so a tab switch, which unmounts this editor, resets it.
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
-  const historyWrapRef = useRef(null);
-  const editorHadFocusRef = useRef(false);
-
-  const handleHistoryChange = useCallback(({ canUndo, canRedo }) => {
-    setHistoryState((prev) => (prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo }));
-  }, []);
-
-  // Typing, deleting or dropping text closes the pill; the pill's own undo/redo keeps it open.
-  const handleEditorUserEdit = useCallback(() => {
-    setIsHistoryOpen(false);
-  }, []);
-
-  // One mechanism for every outside press: capture-phase pointerdown, so mouse, pen and touch all
-  // close the pill and the press still lands normally on whatever was clicked. A press on the
-  // editor itself is different: it only dismisses the pill, so the same tap must not take focus
-  // (which opens the on-screen keyboard) or land on a checkbox underneath the pill.
+// One mechanism for every toolbar popover (the "more" menu and the undo/redo pill): on any outside
+// press — mouse, pen or touch — close it, and let the press land normally on whatever was clicked. A
+// press on the editor itself is different: it only dismisses the popover, so the same tap must not
+// take focus (which opens the on-screen keyboard) or land on a checkbox underneath the popover.
+function useToolbarPopoverDismiss(isOpen, wrapRef, close) {
   useEffect(() => {
-    if (!isHistoryOpen) return undefined;
+    if (!isOpen) return undefined;
     let releaseSwallowedGesture = null;
     const handlePointerDown = (event) => {
-      if (historyWrapRef.current?.contains(event.target)) return;
-      setIsHistoryOpen(false);
+      if (wrapRef.current?.contains(event.target)) return;
+      close();
       if (!event.target.closest?.('[data-editor-surface]')) return;
       releaseSwallowedGesture?.();
       event.preventDefault();
@@ -231,7 +123,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
       document.addEventListener('pointercancel', endGesture, true);
     };
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setIsHistoryOpen(false);
+      if (event.key === 'Escape') close();
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
     document.addEventListener('keydown', handleKeyDown);
@@ -240,7 +132,160 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
       document.removeEventListener('pointerdown', handlePointerDown, true);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isHistoryOpen]);
+  }, [isOpen, wrapRef, close]);
+}
+
+
+
+const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess, showToastMessage, isActive, onToggleMockPanel, onSummaryReceived, isPanelOpen = false }) => {
+  const queryClient = useQueryClient();
+  const { data: folders = [] } = useFoldersQuery();
+  const [tags, setTags] = useState(noteData?.tags || []);
+  const [content, setContent] = useState(noteData?.content || "");
+  const [title, setTitle] = useState(noteData?.title || "");
+  const [folderId, setFolderId] = useState(noteData?.folderId || null);
+  const [showMovePicker, setShowMovePicker] = useState(false);
+  const isEditorFullscreen = useUIStore((s) => s.isEditorFullscreen);
+  const toggleEditorFullscreen = useUIStore((s) => s.toggleEditorFullscreen);
+  // The toolbar sizes itself from the editor's own width (container queries below), not the window:
+  // opening the side panel makes the editor narrow, and the old wide layout pushed Save/Discard
+  // outside the card on smaller desktop windows.
+  // In full screen the dock shrinks to a dot. The toolbar keeps its exact horizontal position (the
+  // dot does not move when the side panel narrows the editor): the tools stay on the left and the
+  // actions are placed on whichever side of the dot still fits, compacting when they move left.
+  const dockMetrics = useMediaQuery(DOCK_MOBILE_QUERY) ? DOCK_METRICS.mobile : DOCK_METRICS.desktop;
+  const isBelowTablet = useMediaQuery(BELOW_TABLET_QUERY);
+  const toolbarCardH = isBelowTablet ? EDITOR_TOOLBAR_H_PX.phone : EDITOR_TOOLBAR_H_PX.desktop;
+  const isMobileOrTouchScreen = useMediaQuery('(pointer: coarse)') || isBelowTablet;
+  const toolbarHeight = toolbarCardH;
+  // Buttons fill the bar rather than floating in it: one inset, both sizes.
+  const toolbarControlH = toolbarHeight - 2 * EDITOR_TOOLBAR_INSET_PX;
+  const dotSlotWidth = dockMetrics.height[1] + 16;
+  const toolbarRef = useRef(null);
+  // active: the dot is in the bar and the actions must make way for it; side/shift: where they end
+  // up; compact: the card is too narrow for labels; cramped: the dot leaves the actions too little
+  // room for labels even when the card is wide.
+  const [toolbarLayout, setToolbarLayout] = useState({ active: false, side: 'right', shift: 0, compact: false, cramped: false });
+  useLayoutEffect(() => {
+    const el = toolbarRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const padLeft = parseFloat(cs.paddingLeft) || 0;
+      const padRight = parseFloat(cs.paddingRight) || 0;
+      const contentWidth = rect.width - padLeft - padRight;
+      // The card's width decides the labels, in every mode — once, here. (The CSS used to decide
+      // them from a container query while the actions were placed from these same measurements,
+      // which left two rulers on one row.)
+      const compact = contentWidth < EDITOR_TOOLBAR_COMPACT_PX;
+      const set = (next) => setToolbarLayout((prev) => (
+        prev.active === next.active
+        && prev.side === next.side
+        && Math.abs(prev.shift - next.shift) < 0.5
+        && prev.compact === next.compact
+        && prev.cramped === next.cramped
+          ? prev
+          : next
+      ));
+      const rest = { active: false, side: 'right', shift: 0, compact, cramped: false };
+      if (!isEditorFullscreen) { set(rest); return; }
+      const dotCenterBorder = window.innerWidth / 2 - rect.left;
+      const dotWidth = dockMetrics.height[1];
+      const inside = dotCenterBorder - dotWidth / 2 >= padLeft
+        && dotCenterBorder + dotWidth / 2 <= rect.width - padRight;
+      if (!inside) { set(rest); return; }
+      const dotCenter = dotCenterBorder - padLeft;
+      const slotLeft = dotCenter - dotSlotWidth / 2;
+      const slotRight = dotCenter + dotSlotWidth / 2;
+      // Progressive, hysteretic: keep the actions on the right until the compact version really
+      // cannot fit; only then slide them left of the dot. The labels drop before the buttons move,
+      // so a width change doesn't make the whole action group jump for no reason.
+      const rightSpace = contentWidth - slotRight;
+      const minRight = 148;  // compact actions (140) + a gap
+      const wideRight = 270; // full actions (262) + the dot's own slot margin
+      setToolbarLayout((prev) => {
+        const wasLeft = prev.active && prev.side === 'left';
+        const actionsAtRight = wasLeft ? rightSpace >= minRight + 16 : rightSpace >= minRight;
+        const side = actionsAtRight ? 'right' : 'left';
+        // The group sits at the row's right edge; a transform slides it from there to just left of
+        // the dot, so the move can animate instead of teleporting (transform doesn't reflow the row).
+        const shift = side === 'left' ? Math.min(0, Math.round(slotLeft - contentWidth)) : 0;
+        const next = { active: true, side, shift, compact, cramped: !(rightSpace >= wideRight) };
+        return prev.active === next.active
+          && prev.side === next.side
+          && Math.abs(prev.shift - next.shift) < 0.5
+          && prev.compact === next.compact
+          && prev.cramped === next.cramped
+          ? prev
+          : next;
+      });
+    };
+    measure();
+    // Border box: the toolbar's content box can stay the same while its side inset (the column
+    // padding that keeps the text measure centred) grows in full screen. Watching the content box
+    // left the old right offset in place, pushing the actions out to the card edge.
+    const observer = new ResizeObserver(measure);
+    observer.observe(el, { box: 'border-box' });
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [isEditorFullscreen, dotSlotWidth, dockMetrics.height]);
+  // Labels, icons and the count all follow the same two facts, so the bar can't disagree with itself.
+  const toolbarLabelled = !toolbarLayout.compact && !toolbarLayout.cramped;
+  const [error, setError] = useState("")
+  const [isSummarizing, setIsSummarizing] = useState(false);
+  const [tagInputValue, setTagInputValue] = useState("");
+  const [editingTagIndex, setEditingTagIndex] = useState(null);
+  const [editingTagValue, setEditingTagValue] = useState("");
+
+  // Ref to the CodeMirror editor view for programmatic focus
+  const cmViewRef = useRef(null);
+
+  // Undo / redo pill: the trigger after Panel toggles it, and it stays open while you undo/redo.
+  // Local state (not a store) so a tab switch, which unmounts this editor, resets it.
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+  const historyWrapRef = useRef(null);
+  const editorHadFocusRef = useRef(false);
+
+  // The "more" menu: Checkbox and Panel. Same open/close rules as the undo/redo pill (one mechanism
+  // below), and only one toolbar popover is ever open.
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
+  const moreWrapRef = useRef(null);
+  // Picking Checkbox keeps the menu open (like the pill stays up through undo/redo), but the insert
+  // arrives as a normal text edit, which is what closes an open popover. This exempts that one
+  // change; anything you type afterwards still closes it.
+  const keepMoreOpenRef = useRef(false);
+
+  const closeHistory = useCallback(() => setIsHistoryOpen(false), []);
+  const closeMore = useCallback(() => setIsMoreOpen(false), []);
+  useToolbarPopoverDismiss(isHistoryOpen, historyWrapRef, closeHistory);
+  useToolbarPopoverDismiss(isMoreOpen, moreWrapRef, closeMore);
+
+  const toggleHistory = useCallback(() => {
+    setIsMoreOpen(false);
+    setIsHistoryOpen((open) => !open);
+  }, []);
+
+  const toggleMore = useCallback(() => {
+    setIsHistoryOpen(false);
+    setIsMoreOpen((open) => !open);
+  }, []);
+
+  const handleHistoryChange = useCallback(({ canUndo, canRedo }) => {
+    setHistoryState((prev) => (prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo }));
+  }, []);
+
+  // Typing, deleting or dropping text closes the pill and the menu; the pill's own undo/redo keeps
+  // it open, and so does the menu's own checkbox insert (see keepMoreOpenRef).
+  const handleEditorUserEdit = useCallback(() => {
+    setIsHistoryOpen(false);
+    if (keepMoreOpenRef.current) return;
+    setIsMoreOpen(false);
+  }, []);
 
   const handleHistoryUndo = useCallback(() => {
     const view = cmViewRef.current;
@@ -248,6 +293,14 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
     view.quillUndo();
     // Keep the caret (and the on-screen keyboard) where they were; don't steal focus otherwise
     if (editorHadFocusRef.current) view.focus();
+  }, []);
+
+  // Closing the "more" menu by picking a row puts the caret back where it was when you opened it —
+  // the same hand-back the undo/redo pill does, so the menu doesn't leave you with dead keys. On
+  // phones that would open the keyboard, so it only happens when the keyboard was already up.
+  const closeMoreAndFocus = useCallback(() => {
+    setIsMoreOpen(false);
+    if (editorHadFocusRef.current && !isMobileOrTouch()) cmViewRef.current?.focus();
   }, []);
 
   const handleHistoryRedo = useCallback(() => {
@@ -877,8 +930,12 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
   // non-pointer switch (agent Before/Changes) must not leave it open underneath.
   const showLiveEditorTools = !isShowingBefore && !isShowingChanges;
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (!showLiveEditorTools) setIsHistoryOpen(false);
+    if (showLiveEditorTools) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- a non-pointer switch (agent Before/Changes)
+       swaps the tools out; an open popover must not linger underneath */
+    setIsHistoryOpen(false);
+    setIsMoreOpen(false);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, [showLiveEditorTools]);
 
   return (
@@ -1320,50 +1377,119 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
         <div className="h-[1px] w-full bg-black/5" />
       </div>
 
-      {/* Toolbar. In full screen the dock stays in its own space below the card (the card keeps the
-          page gap), so the toolbar no longer reserves a slot for the dot: it is a plain two-sided
-          row in both modes. Compact mode (set from the editor's own width) drops the labels and the
-          word count when the side panel makes the editor narrow. */}
+      {/* Toolbar. A two-sided row: tools left, actions right. In full screen the dock's dot sits
+          over the middle of this row, so the actions slide left of it when it leaves them too
+          little room. One ruler decides everything about the row — the card's own content width:
+          below it the labels and the word count drop and the icons are drawn larger. */}
       <div
         ref={toolbarRef}
-        className={`editor-column @container [--column-pad:1rem] md:[--column-pad:1.25rem] bg-[#eaddce] items-center gap-1 md:gap-2 shrink-0 ${
-          toolbarDot.active && toolbarDot.side === 'left' ? 'relative flex' : 'flex justify-between'
-        }`}
+        className="editor-column @container [--column-pad:1rem] md:[--column-pad:1.25rem] bg-[#eaddce] items-center gap-1 md:gap-2 shrink-0 flex justify-between"
         style={{ height: toolbarHeight }}
       >
 
         {/* tools */}
         <div className="flex items-center gap-1 justify-self-start">
 
-          {showLiveEditorTools && (
+          {/* Checkbox and Panel live one level down, behind ⋯: they are occasional, and the row's
+              width is better spent on the things you reach for while writing. The dot says the
+              side panel is open without opening the menu; the menu repeats it with a tick. */}
+          <div ref={moreWrapRef} className="relative flex items-center">
             <button
-              onClick={handleInsertCheckbox}
-              className="flex items-center justify-center gap-1.5 p-2 md:px-2.5 md:py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-stone-500 hover:text-[#333] hover:bg-black/5"
-              title="Insert checkbox"
-              aria-label="Insert checkbox"
+              type="button"
+              onClick={toggleMore}
+              onPointerDown={() => {
+                // Recorded before the button can blur the editor (same as the undo/redo trigger), so
+                // picking a row can hand the caret back.
+                editorHadFocusRef.current = Boolean(cmViewRef.current?.hasFocus);
+              }}
+              className={`relative flex items-center justify-center rounded-lg font-medium transition-colors cursor-pointer ${isMoreOpen ? 'bg-white shadow-sm text-[#333]' : 'text-stone-500 hover:text-[#333] hover:bg-black/5'}`}
+              style={{ height: toolbarControlH, width: toolbarControlH }}
+              title="More tools"
+              aria-label="More tools"
+              aria-haspopup="menu"
+              aria-expanded={isMoreOpen}
             >
-              <MdCheckBoxOutlineBlank className="text-xl md:text-base" />
-              <span className="hidden @min-[660px]:inline">Checkbox</span>
+              <MdMoreHoriz size={toolbarLabelled ? EDITOR_TOOLBAR_ICON_PX.labelled : EDITOR_TOOLBAR_ICON_PX.solo} />
+              {isPanelOpen && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-[5px] top-[5px] size-1.5 rounded-full bg-[#e85d56]"
+                />
+              )}
             </button>
-          )}
+
+            {isMoreOpen && (
+              <div
+                role="menu"
+                aria-label="More tools"
+                className="animate-pop-up absolute bottom-full left-0 z-30 mb-3 w-[168px] rounded-2xl border border-[#e0d2bf] bg-[#f4eadc] p-1 shadow-[0_14px_34px_rgba(70,50,30,0.22),0_2px_6px_rgba(70,50,30,0.10)]"
+              >
+                <div className="flex flex-col gap-0.5">
+                  {showLiveEditorTools && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        // Same as the pill's Undo: act, keep the menu up, keep the caret where it
+                        // was so you can carry on (this edit itself must not count as "typing").
+                        keepMoreOpenRef.current = true;
+                        try {
+                          handleInsertCheckbox();
+                        } finally {
+                          keepMoreOpenRef.current = false;
+                        }
+                      }}
+                      className={`group flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+                    >
+                      <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-black/[0.04] text-[#8a7a68] transition-colors group-hover:bg-white/60">
+                        <MdCheckBoxOutlineBlank className="text-base" />
+                      </span>
+                      Checkbox
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={isPanelOpen}
+                    onClick={() => {
+                      closeMoreAndFocus();
+                      onToggleMockPanel?.();
+                    }}
+                    className={`group flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+                  >
+                    <span
+                      className={`grid size-7 shrink-0 place-items-center rounded-lg transition-colors ${
+                        isPanelOpen
+                          ? 'bg-[#e85d56]/10 text-[#e85d56]'
+                          : 'bg-black/[0.04] text-[#8a7a68] group-hover:bg-white/60'
+                      }`}
+                    >
+                      <MdViewSidebar className="text-base" />
+                    </span>
+                    Panel
+                    {isPanelOpen && <MdCheck aria-hidden="true" className="ml-auto text-sm text-[#e85d56]" />}
+                  </button>
+                </div>
+
+                {/* Same tail as the undo/redo pill, pointing at the trigger (18px in from its left) */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-1.5 left-[13px] size-2.5 rotate-45 rounded-br-[2px] border-r border-b border-[#e0d2bf] bg-[#f4eadc]"
+                />
+              </div>
+            )}
+          </div>
 
           <button
             onClick={handleSummarize}
             disabled={isSummarizing || !content.trim()}
-            className={`flex items-center justify-center gap-1.5 p-2 md:px-2.5 md:py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${isSummarizing ? 'opacity-50 animate-pulse text-[#e85d56]' : !content.trim() ? 'opacity-40 cursor-not-allowed text-stone-500' : 'text-stone-500 hover:text-[#e85d56] hover:bg-orange-50'}`}
+            className={`flex items-center justify-center gap-1.5 px-2 md:px-3 rounded-lg font-medium transition-colors cursor-pointer ${EDITOR_TOOLBAR_LABEL_CLASS} ${isSummarizing ? 'opacity-50 animate-pulse text-[#e85d56]' : !content.trim() ? 'opacity-40 cursor-not-allowed text-stone-500' : 'text-stone-500 hover:text-[#e85d56] hover:bg-orange-50'}`}
+            style={{ height: toolbarControlH }}
             title="Summarize"
           >
-            <FaWandMagicSparkles className="text-lg md:text-xs" />
-            <span className="hidden @min-[660px]:inline">{isSummarizing ? "Summarizing..." : "Summarize"}</span>
-          </button>
-
-          <button
-            onClick={onToggleMockPanel}
-            className="flex items-center justify-center gap-1.5 p-2 md:px-2.5 md:py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-stone-500 hover:text-[#333] hover:bg-black/5"
-            title="Toggle Panel"
-          >
-            <MdViewSidebar className="text-xl md:text-base" />
-            <span className="hidden @min-[660px]:inline">Panel</span>
+            <FaWandMagicSparkles size={toolbarLabelled ? EDITOR_TOOLBAR_ICON_PX.labelled : EDITOR_TOOLBAR_ICON_PX.solo} />
+            {toolbarLabelled && <span>{isSummarizing ? "Summarizing..." : "Summarize"}</span>}
           </button>
 
           {showLiveEditorTools && (
@@ -1377,45 +1503,51 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
             >
               <button
                 type="button"
-                onClick={() => setIsHistoryOpen((open) => !open)}
-                className={`flex items-center justify-center gap-1.5 p-2 md:px-2.5 md:py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${isHistoryOpen ? 'bg-white shadow-sm text-[#333]' : 'text-stone-500 hover:text-[#333] hover:bg-black/5'}`}
+                onClick={toggleHistory}
+                className={`flex items-center justify-center gap-1.5 px-2 md:px-3 rounded-lg font-medium transition-colors cursor-pointer ${EDITOR_TOOLBAR_LABEL_CLASS} ${isHistoryOpen ? 'bg-white shadow-sm text-[#333]' : 'text-stone-500 hover:text-[#333] hover:bg-black/5'}`}
+                style={{ height: toolbarControlH }}
                 title="Undo / redo"
                 aria-label="Undo and redo"
                 aria-expanded={isHistoryOpen}
               >
-                <UndoRedoMark className="text-xl md:text-base" />
-                <span className="hidden @min-[660px]:inline">History</span>
+                <UndoRedoMark size={toolbarLabelled ? EDITOR_TOOLBAR_ICON_PX.labelled : EDITOR_TOOLBAR_ICON_PX.solo} />
+                {toolbarLabelled && <span>History</span>}
               </button>
 
               {isHistoryOpen && (
-                <div
-                  role="group"
-                  aria-label="Undo and redo"
-                  className="absolute bottom-full left-1/2 z-30 mb-3 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-[#e0d2bf] bg-[#f4eadc] p-1 whitespace-nowrap shadow-[0_14px_34px_rgba(70,50,30,0.22),0_2px_6px_rgba(70,50,30,0.10)] select-none"
-                >
-                  <button
-                    type="button"
-                    onClick={handleHistoryUndo}
-                    disabled={!historyState.canUndo}
-                    className="flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+                // Positioning stays on the wrapper: the pill is centred with a translate, and the
+                // entrance animation's own transform would fight it. The visual box inside animates.
+                <div className="absolute bottom-full left-1/2 z-30 mb-3 -translate-x-1/2">
+                  <div
+                    role="group"
+                    aria-label="Undo and redo"
+                    style={{ '--popup-origin': '50% 100%' }}
+                    className="animate-pop-up relative flex items-center gap-0.5 rounded-full border border-[#e0d2bf] bg-[#f4eadc] p-1 whitespace-nowrap shadow-[0_14px_34px_rgba(70,50,30,0.22),0_2px_6px_rgba(70,50,30,0.10)] select-none"
                   >
-                    <LuUndo2 className="text-sm" />
-                    Undo
-                  </button>
-                  <span className="my-1 w-px self-stretch bg-black/10" aria-hidden="true" />
-                  <button
-                    type="button"
-                    onClick={handleHistoryRedo}
-                    disabled={!historyState.canRedo}
-                    className="flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
-                  >
-                    <LuRedo2 className="text-sm" />
-                    Redo
-                  </button>
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-1/2 -bottom-1.5 size-2.5 -translate-x-1/2 rotate-45 rounded-br-[2px] border-r border-b border-[#e0d2bf] bg-[#f4eadc]"
-                  />
+                    <button
+                      type="button"
+                      onClick={handleHistoryUndo}
+                      disabled={!historyState.canUndo}
+                      className={`flex items-center gap-1.5 rounded-full px-3 py-2 font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+                    >
+                      <LuUndo2 className="text-sm" />
+                      Undo
+                    </button>
+                    <span className="my-1 w-px self-stretch bg-black/10" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={handleHistoryRedo}
+                      disabled={!historyState.canRedo}
+                      className={`flex items-center gap-1.5 rounded-full px-3 py-2 font-medium text-[#44403c] transition-colors cursor-pointer hover:bg-[#ebe0d3] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+                    >
+                      <LuRedo2 className="text-sm" />
+                      Redo
+                    </button>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 -bottom-1.5 size-2.5 -translate-x-1/2 rotate-45 rounded-br-[2px] border-r border-b border-[#e0d2bf] bg-[#f4eadc]"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -1425,28 +1557,27 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
 
         {/* actions */}
         <div
-          className={`flex items-center gap-1 md:gap-2 shrink-0 justify-self-end ${
-            toolbarDot.active && toolbarDot.side === 'left' ? 'absolute top-0 bottom-0' : ''
-          }`}
-          style={toolbarDot.active && toolbarDot.side === 'left' ? { right: `${toolbarDot.actionsRight}px` } : undefined}
+          className="flex items-center gap-1 md:gap-2 shrink-0 justify-self-end transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+          style={{ transform: `translateX(${toolbarLayout.shift}px)` }}
         >
 
-          <span className={`${toolbarDot.tight ? 'hidden' : 'hidden @min-[660px]:inline'} text-[11px] text-stone-400 font-medium whitespace-nowrap`}>
+          <span className={`${toolbarLabelled ? '' : 'hidden'} ${EDITOR_TOOLBAR_COUNT_CLASS} text-stone-400 font-medium whitespace-nowrap`}>
             {wordCount}w &middot; {charCount}ch
           </span>
 
           <button
             onClick={onClose}
-            className="px-2 md:px-3 py-2.5 rounded-lg text-xs text-stone-500 font-medium hover:text-[#e85d56] cursor-pointer hover:bg-[#e85d56]/10 transition-colors whitespace-nowrap"
+            className={`px-2 md:px-3 rounded-lg text-stone-500 font-medium hover:text-[#e85d56] cursor-pointer hover:bg-[#e85d56]/10 transition-colors whitespace-nowrap ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+            style={{ height: toolbarControlH }}
           >
             Discard
           </button>
           <button
             onClick={handleAddNote}
-            className="px-3 md:px-4 py-2 md:py-2.5 rounded-lg text-xs font-medium text-white cursor-pointer bg-[#e85d56] hover:bg-[#fb6d65] hover:shadow-md transition-all flex items-center gap-1.5 whitespace-nowrap"
+            className={`px-3 md:px-4 rounded-lg font-medium text-white cursor-pointer bg-[#e85d56] hover:bg-[#fb6d65] hover:shadow-md transition-all flex items-center gap-1.5 whitespace-nowrap ${EDITOR_TOOLBAR_LABEL_CLASS}`}
+            style={{ height: toolbarControlH }}
           >
-            <span className={`${toolbarDot.tight ? 'hidden' : 'hidden @min-[660px]:inline'}`}>{type === "edit" ? "Save Changes" : "Save Note"}</span>
-            <span className={toolbarDot.tight ? '' : '@min-[660px]:hidden'}>Save</span>
+            <span>{toolbarLabelled ? (type === "edit" ? "Save Changes" : "Save Note") : "Save"}</span>
           </button>
         </div>
 

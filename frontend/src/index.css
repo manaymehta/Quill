@@ -92,6 +92,14 @@
     animation: slide-up 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
+  /* A toolbar popover growing out of its trigger: it starts slightly small and a little low, so it
+     reads as rising from the button rather than fading in on top of it. Shared by the "more" menu
+     and the undo/redo pill; the pill centres its origin over its own middle. */
+  .animate-pop-up {
+    animation: pop-up 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+    transform-origin: var(--popup-origin, 18px 100%);
+  }
+
   /* TabDock glass: translucent fill + backdrop blur, shared by the dock, toast capsule and tab sheet */
   .dock-glass {
     background-color: color-mix(in srgb, var(--dock-fill) 85%, transparent);
@@ -188,6 +196,25 @@
   from {
     opacity: 0;
     transform: scale(0.55);
+  }
+}
+
+@keyframes pop-up {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* Unlayered, so it beats the utilities layer: reduced motion just shows the popover */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pop-up {
+    animation: none;
   }
 }
 

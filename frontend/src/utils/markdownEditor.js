@@ -9,7 +9,7 @@
  *  - lineWrap             : EditorView.lineWrapping convenience re-export
  */
 
-import { EditorView, ViewPlugin, Decoration, WidgetType } from '@codemirror/view';
+import { EditorView, ViewPlugin, Decoration } from '@codemirror/view';
 import { RangeSetBuilder } from '@codemirror/state';
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -142,20 +142,12 @@ const SYNTAX_MARKS = new Set([
   'StrikethroughMark', // ~~ (GFM)
 ]);
 
-/** A zero-width invisible widget. Used to visually erase syntax markers. */
-class HideWidget extends WidgetType {
-  toDOM() {
-    const el = document.createElement('span');
-    el.style.display = 'none';
-    el.setAttribute('aria-hidden', 'true');
-    return el;
-  }
-  // All instances are equivalent — prevents unnecessary recreations on update
-  eq() { return true; }
-  ignoreEvent() { return false; }
-}
-
-const hiddenDecoration = Decoration.replace({ widget: new HideWidget() });
+/** Erases syntax markers without leaving anything in the text: a plain replace decoration
+ *  (no widget). A widget whose element is `display:none` has no box for CodeMirror to measure,
+ *  and a selection that starts on it — Ctrl+A starts on line 1's hidden `#`, which is hidden
+ *  because the caret then sits at the end of the note — gets its highlight rectangle pushed a
+ *  billion pixels above the text. Only the last line of the highlight stayed visible. */
+const hiddenDecoration = Decoration.replace({});
 const listMarkerDecoration = Decoration.mark({ class: 'cm-list-marker' });
 
 export const hideMarkdownSyntax = ViewPlugin.fromClass(

@@ -236,6 +236,10 @@ const NotesGrid = ({
         const el = containerRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return undefined;
         const apply = (width) => {
+            // No width means the grid is switched off behind the open editor, not narrow: keeping the
+            // last real count means the grid is already right on the frame it comes back, instead of
+            // painting one frame at the 2-column fallback and snapping afterwards.
+            if (!width) return;
             const next = colsForWidth(width);
             setCols((prev) => (prev === next ? prev : next));
         };

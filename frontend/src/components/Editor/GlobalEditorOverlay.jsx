@@ -45,7 +45,7 @@ const FS_SETTLED = fsSpring(FULLSCREEN_TWEEN_S);
 const fsEase = (progress) => fsSpring(progress * FULLSCREEN_TWEEN_S) / FS_SETTLED;
 const FULLSCREEN_TWEEN = { duration: FULLSCREEN_TWEEN_S, ease: fsEase };
 
-const TabEditorSlot = memo(({ tab, isActive, onNoteSaved, onToggleMockPanel, onSummaryReceived }) => {
+const TabEditorSlot = memo(({ tab, isActive, onNoteSaved, onToggleMockPanel, onSummaryReceived, isPanelOpen }) => {
   const closeTab = useTabsStore((state) => state.closeTab);
   const updateTabState = useTabsStore((state) => state.updateTabState);
 
@@ -74,6 +74,7 @@ const TabEditorSlot = memo(({ tab, isActive, onNoteSaved, onToggleMockPanel, onS
       onSaveSuccess={handleSaveSuccess}
       onToggleMockPanel={onToggleMockPanel}
       onSummaryReceived={onSummaryReceived}
+      isPanelOpen={isPanelOpen}
     />
   );
 });
@@ -402,6 +403,7 @@ const GlobalEditorOverlay = () => {
                 onNoteSaved={handleNoteSaved}
                 onToggleMockPanel={handleToggleMockPanel}
                 onSummaryReceived={handleSummaryReceived}
+                isPanelOpen={isMockPanelOpen}
               />
             </div>
 

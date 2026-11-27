@@ -8,12 +8,20 @@ export const EDITOR_RADIUS_PX = 24;
 // (BELOW_TABLET_QUERY, which differs from the dock's phone breakpoint).
 export const EDITOR_TOOLBAR_H_PX = { phone: 46, desktop: 52 };
 
-// In full screen the dock shrinks to a dot that IS the compact dock reduced to one button: its
-// height, a coral circle the size of its + button, sitting where the compact dock sits (TabDock).
-// The toolbar is exactly that dot plus the dock's bottom gap, so the dot sits in the toolbar.
-export const fullscreenToolbarHeight = (dockMetrics) => dockMetrics.height[1] + 2 * dockMetrics.paddingBottom[1];
-// Room kept free in the toolbar for the dot: the dot plus a margin each side.
-export const EDITOR_TOOLBAR_DOT_SLOT_MARGIN_PX = 8;
+// One scale for the toolbar's contents, so its parts cannot drift apart (they had: 32 / 34 / 36px
+// buttons in the same row, and an icon that shrank by a third while its neighbours shrank by a
+// fifth). A control is as tall as the bar less this inset on each side, so both bar sizes are
+// equally snug; the label steps up with the taller bar, and the count stays one step below it.
+export const EDITOR_TOOLBAR_INSET_PX = 7;
+export const EDITOR_TOOLBAR_LABEL_CLASS = 'text-xs md:text-[13px]';
+export const EDITOR_TOOLBAR_COUNT_CLASS = 'text-[11px] md:text-xs';
+
+// The card's own width at which the labels stop fitting — the same number the old container query
+// used, now the only place it is decided (the labels are set from JavaScript), so the bar cannot
+// hold two opinions about its own width. Below it the bar is icons only, and an icon standing alone
+// is drawn larger than one read beside its label.
+export const EDITOR_TOOLBAR_COMPACT_PX = 660;
+export const EDITOR_TOOLBAR_ICON_PX = { solo: 20, labelled: 16 };
 
 export const EDITOR_CARD_STYLE = {
   border: 'none',

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { historyField, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { keymap, EditorView } from '@codemirror/view';
 import { Compartment } from '@codemirror/state';
 import { quillTheme, quillMarkdownHighlight, hideMarkdownSyntax, lineWrap } from '../../utils/markdownEditor';
-import { markdownTaskList, insertTask } from '../../utils/markdownTaskList';
+import { markdownTaskList, insertTask, taskDragPreview } from '../../utils/markdownTaskList';
 import { editorRegistry } from '../../utils/editorRegistry';
 
 // Everything in the editor that needs CodeMirror (~600 kB), kept in its own chunk so the rest of the
@@ -238,6 +238,20 @@ const LiveMarkdownEditor = ({ noteId, value, onChange, viewRef, autoFocus, keepO
     onPasteTextRef.current = onPasteText;
   }, [onPasteText]);
 
+  // The task drag reorders the text live while the pointer moves, and only writes the result once,
+  // on drop. Those preview transactions are not an edit of the note: reporting them would hand the
+  // app a copy that is a move old, and this controlled editor writes that copy back over the drag
+  // as a whole-document change (ending it mid-move). The drop and the rewind are not tagged, so the
+  // app still gets the text it should see.
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+  const reportChange = useCallback((text, viewUpdate) => {
+    if (viewUpdate?.transactions.some((tr) => tr.annotation(taskDragPreview))) return;
+    onChangeRef.current?.(text, viewUpdate);
+  }, []);
+
   // Tells the toolbar whether there is anything to undo/redo, and reports user edits so an open
   // undo/redo pill closes on typing. Undo/redo transactions are history, not edits: they keep it open.
   // The parent passes stable callbacks, so this extension (and the array below) stays stable too.
@@ -301,7 +315,7 @@ const LiveMarkdownEditor = ({ noteId, value, onChange, viewRef, autoFocus, keepO
     <CodeMirror
       value={value}
       initialState={initialState}
-      onChange={onChange}
+      onChange={reportChange}
       onCreateEditor={(view) => {
         viewRef.current = view;
         // Undo/redo stay in this chunk: the toolbar only calls these, never CodeMirror itself
