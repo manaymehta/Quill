@@ -255,9 +255,23 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     const mode = this.view.state.facet(taskDragMode);
     const block = getTaskBlock(this.view.state, lineFrom);
     if (!block) return;
-    const gaps = collectGaps(this.view.state);
-    if (gaps.length < 2) return;
+    const { doc } = this.view.state;
+    const places = noteRows(this.view.state).places;
+    if (places.length < 2) return;
     this.gapGeom = null;
+
+    // Everything the drag needs to know about the note, read once: the block, every place it can
+    // land at, and the text as it was. A preview is built from this, never from the last preview,
+    // so hovers cannot pile moves on top of each other and the drop is one write.
+    const origin = mode === 'line' ? null : {
+      text: doc.toString(),
+      state: this.view.state,
+      lines: docLines(doc),
+      block: { startLine: block.startLine, endLine: block.endLine },
+      places,
+      indent: lineIndent(doc, block.from),
+      startsBlank: doc.toString().startsWith('\n'),
+    };
 
     const marker = document.createElement('div');
     marker.className = 'cm-task-drop-line';
@@ -269,11 +283,14 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     this.drag = {
       mode,
       block,
-      gaps,
+      origin,
+      // The place the text on screen was built from, once a preview has been applied
+      placeId: null,
+      plan: null,
+      // Line mode only: the gaps are rebuilt as the text changes
+      gaps: mode === 'line' ? places : null,
       gapsDoc: this.view.state.doc,
       gapNow: null,
-      originText: mode === 'line' ? null : this.view.state.doc.toString(),
-      originState: mode === 'line' ? null : this.view.state,
       marker,
       ghost: null,
       grab: null,
@@ -354,46 +371,57 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     // flashing at the editor's top-left corner
     if (drag.ghost) this.positionRowClone(y);
 
-    let target = this.gapTarget(y);
-    // Hysteresis: once a gap is taken, the pointer must pass the midpoint between the two gaps and
-    // keep going for GAP_HYSTERESIS_PX before the rows move again. A hand that wobbles on the
-    // boundary therefore cannot make the list flip back and forth. Scrolling re-targets at once.
-    if (target && drag.gapNow && target.gap.pos !== drag.gapNow.pos && !scroll.scrolled) {
-      const currentY = this.gapNowScreenY();
-      if (currentY !== null && Math.abs(y - target.y) + 2 * GAP_HYSTERESIS_PX > Math.abs(y - currentY)) {
-        target = null;
-      }
-    }
-    const gap = target ? target.gap : null;
-
     if (drag.mode !== 'line') {
-      // Move the text as the pointer crosses a gap: the rows themselves make room. No travel
-      // threshold here: a move shifts the rows, which can put the next gap under a pointer that is
-      // holding still, and waiting for 8 px of motion then made the list look frozen until drop.
-      // The gap hysteresis above is what keeps a hand wobbling on a boundary from flapping.
-      const changed = gap && (!drag.gapNow || gap.pos !== drag.gapNow.pos);
-      // Only remember a gap that actually moved something; a gap the block already occupies would
-      // otherwise stick and freeze the drag on its next hop
-      if (changed && this.applyLiveMove(drag, gap)) {
-        drag.gapNow = gap;
+      let target = this.placeTarget(y);
+      // Hysteresis: once a place is taken, the pointer must pass the midpoint between the two
+      // places and keep going for GAP_HYSTERESIS_PX before the rows move again. A hand that wobbles
+      // on the boundary therefore cannot make the list flip back and forth. Scrolling re-targets at
+      // once.
+      if (target && drag.placeId !== null && target.id !== drag.placeId && !scroll.scrolled) {
+        const currentY = this.placeNowScreenY();
+        if (currentY !== null && Math.abs(y - target.y) + 2 * GAP_HYSTERESIS_PX > Math.abs(y - currentY)) {
+          target = null;
+        }
+      }
+      // Move the text as the pointer crosses a place: the rows themselves make room. A place that
+      // leads back to the text already on screen simply builds nothing, and is not remembered.
+      if (target && target.id !== drag.placeId && this.applyLiveMove(drag, target.id)) {
+        drag.placeId = target.id;
       }
       drag.marker.style.display = 'none';
     } else {
-      this.positionDropLine(gap);
+      let target = this.gapTarget(y);
+      // Same hysteresis as the row drag, on the gap the line currently sits in
+      if (target && drag.gapNow && target.gap.pos !== drag.gapNow.pos && !scroll.scrolled) {
+        const currentY = this.gapNowScreenY();
+        if (currentY !== null && Math.abs(y - target.y) + 2 * GAP_HYSTERESIS_PX > Math.abs(y - currentY)) {
+          target = null;
+        }
+      }
+      this.positionDropLine(target ? target.gap : null);
     }
 
     // Keep scrolling while the pointer rests near an edge, and re-target as the rows slide past it
     if (scroll.atEdge) this.scheduleFrame();
   }
 
-  // Screen y of the gap the row currently sits in, for the hysteresis check
+  // Screen y of the gap the row sits in, for the hysteresis check: the gap on its own top edge,
+  // which is where the row will go back to if it is moved nowhere
+  placeNowScreenY() {
+    const drag = this.drag;
+    if (!drag) return null;
+    const { doc } = this.view.state;
+    return gapScreenY(this.view, { pos: doc.lineAt(drag.block.from).from });
+  }
+
+  // Screen y of the gap the line currently sits in, for the hysteresis check
   gapNowScreenY() {
     const drag = this.drag;
     if (!drag) return null;
     const { doc } = this.view.state;
     const lineFrom = doc.lineAt(drag.block.from).from;
     for (const { gap, y } of this.gapGeometry()) {
-      if (doc.lineAt(gap.pos).from === lineFrom) return y;
+      if (gap && doc.lineAt(gap.pos).from === lineFrom) return y;
     }
     return null;
   }
@@ -430,14 +458,13 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   cancelDrag() {
     const drag = this.drag;
     if (!drag) return;
-    const origin = drag.mode === 'line' ? null : drag.originText;
-    const originState = drag.originState;
+    const origin = drag.origin;
     const current = this.view.state.doc.toString();
     this.finishDrag();
-    if (origin === null || this.view.destroyed) return;
+    if (!origin || this.view.destroyed) return;
     // Notify the React value with the rewind, then restore the pre-drag history/selection.
-    if (current !== origin) {
-      const change = minimalChange(current, origin);
+    if (current !== origin.text) {
+      const change = minimalChange(current, origin.text);
       if (change) {
         this.view.dispatch({
           changes: change,
@@ -445,7 +472,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
         });
       }
     }
-    if (originState) this.view.setState(originState);
+    if (origin.state) this.view.setState(origin.state);
   }
 
   finishDrag() {
@@ -495,6 +522,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   // per gap per pointer event: `coordsAtPos` is a real measurement and there is one per gap.
   gapGeometry() {
     const { view } = this;
+    const drag = this.drag;
     const { doc } = view.state;
     const scroller = this.scrollerOf();
     const scroll = scroller ? scroller.scrollTop : 0;
@@ -505,14 +533,39 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       && cached.width === width && cached.height === height) return cached.items;
 
     const items = [];
-    for (const gap of this.gapList()) {
-      // Nothing off screen can be dropped on anyway
-      if (gap.pos < view.viewport.from || gap.pos > view.viewport.to) continue;
-      const y = gapScreenY(view, gap);
-      if (y !== null) items.push({ gap, y });
+    if (drag?.origin) {
+      // Every place of the snapshot, at the line it has in the text on screen now
+      const { places } = drag.origin;
+      for (let id = 0; id < places.length; id++) {
+        const place = places[id];
+        const index = this.placeIndex(place);
+        const pos = index >= doc.lines ? doc.length : doc.line(index + 1).from;
+        // Nothing off screen can be dropped on anyway
+        if (pos < view.viewport.from || pos > view.viewport.to) continue;
+        const y = gapScreenY(view, { pos });
+        if (y !== null) items.push({ id, place, index, y });
+      }
+    } else {
+      for (const gap of this.gapList()) {
+        // Nothing off screen can be dropped on anyway
+        if (gap.pos < view.viewport.from || gap.pos > view.viewport.to) continue;
+        const y = gapScreenY(view, gap);
+        if (y !== null) items.push({ gap, y });
+      }
     }
     this.gapGeom = { doc, scroll, width, height, items };
     return items;
+  }
+
+  // 0-based index of the line a snapshot place sits above, in the text on screen. A place whose
+  // line the block covers maps to the block's own top edge, where the gap it stands for is now.
+  placeIndex(place) {
+    const drag = this.drag;
+    const plan = drag.plan;
+    const index = plan
+      ? plan.indexOf(place)
+      : (place.end ? this.view.state.doc.lines : place.line - 1);
+    return index < 0 ? drag.block.startLine - 1 : index;
   }
 
   // The rendered row whose layout box contains this screen y. CodeMirror may render the whole note
@@ -533,74 +586,68 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     return null;
   }
 
-  // The gap under the pointer, per mode: nearest by distance ('line') or the top/bottom half of the
-  // row under the pointer, which stops the line from jumping across a whole paragraph. Returns the
-  // gap together with the screen y of the edge that chose it, so the hysteresis check needs no
-  // second measurement.
-  gapTarget(clientY) {
+  // The place under the pointer for a dragged row: the row under the pointer decides the side of it
+  // (above or below its midpoint), and the nearest place past that edge wins. Direction beats
+  // distance: the place nearest to a row's bottom edge is the one above it, which with a blank line
+  // between two tasks is a no-op, so distance alone made the drag look stuck until the pointer had
+  // crossed a whole second row.
+  placeTarget(clientY) {
     const drag = this.drag;
-    const { doc } = this.view.state;
     // The row can be dragged past the last line, where there is no text left to aim at. Clamping to
     // the text keeps the hole at the nearest end instead of freezing the list while the copy floats
     // over the rest of the page.
     const content = this.view.contentDOM.getBoundingClientRect();
     const pointerY = Math.min(Math.max(clientY, content.top), content.bottom - 1);
-    let targetY = pointerY;
+    let targetY;
     let edge = null;
     let dir = 0;
 
-    if (drag.mode !== 'line') {
-      // The row under the pointer, in layout coordinates. Not `elementFromPoint`: the rows are
-      // sliding while they make room, so the row that looks like it is under the cursor can be a
-      // different one from the row that actually is, and the gaps below are measured from layout.
-      const row = this.rowAtY(pointerY);
-      if (row && row.textContent.trim() !== '') {
-        const top = rowTop(row);
-        const height = row.offsetHeight;
-        // Below the midpoint means "after this row": its bottom edge, and the gap on that side.
-        dir = pointerY < top + height / 2 ? -1 : 1;
-        edge = dir < 0 ? top : top + height;
-        targetY = edge;
-      } else if (row) {
-        // A blank line is the separator that ends the block above it, so it is not a place of its
-        // own: the place under the pointer there is the start of the next block, just below it.
-        dir = 1;
-        edge = rowTop(row);
-        targetY = edge;
-      } else {
-        // Pointer outside the painted page: fall back to CodeMirror's mapping
-        const at = this.view.posAtCoords({ x: content.left + Math.min(12, content.width / 2), y: pointerY });
-        if (at === null) return null;
-        const coords = this.view.coordsAtPos(at, 1) || this.view.coordsAtPos(at, -1);
-        if (!coords) return null;
-        const fraction = (pointerY - coords.top) / Math.max(1, coords.bottom - coords.top);
-        targetY = fraction < 0.5 ? coords.top : coords.bottom;
-      }
+    // The row under the pointer, in layout coordinates. Not `elementFromPoint`: the rows are
+    // sliding while they make room, so the row that looks like it is under the cursor can be a
+    // different one from the row that actually is, and the places below are measured from layout.
+    const row = this.rowAtY(pointerY);
+    if (row && row.textContent.trim() !== '') {
+      const top = rowTop(row);
+      const height = row.offsetHeight;
+      // Below the midpoint means "after this row": its bottom edge, and the place on that side
+      dir = pointerY < top + height / 2 ? -1 : 1;
+      edge = dir < 0 ? top : top + height;
+      targetY = edge;
+    } else if (row) {
+      // A blank line is the separator that ends the block above it, so it is not a place of its
+      // own: the place under the pointer there is the start of the next block, just below it
+      dir = 1;
+      edge = rowTop(row);
+      targetY = edge;
+    } else {
+      // Pointer outside the painted page: fall back to CodeMirror's mapping
+      const at = this.view.posAtCoords({ x: content.left + Math.min(12, content.width / 2), y: pointerY });
+      if (at === null) return null;
+      const coords = this.view.coordsAtPos(at, 1) || this.view.coordsAtPos(at, -1);
+      if (!coords) return null;
+      const fraction = (pointerY - coords.top) / Math.max(1, coords.bottom - coords.top);
+      targetY = fraction < 0.5 ? coords.top : coords.bottom;
     }
 
-    const indent = lineIndent(doc, drag.block.from);
-    const candidates = this.gapGeometry().filter(({ gap }) =>
+    const items = this.gapGeometry();
+    const own = drag.block.startLine - 1;
+    const candidates = items.filter((item) =>
       // Its own place: picking the task up and putting it back changes nothing
-      !sameLine(doc, gap.pos, drag.block.from) && gapAllowed(gap, indent));
+      item.index !== own && gapAllowed(item.place, drag.origin.indent));
 
-    // Direction wins over distance. The gap nearest to a row's bottom edge is the one above it, and
-    // with a blank line between two tasks that gap is a no-op, so the drag looked stuck until the
-    // pointer had crossed a whole second row. Taking the first gap past the edge instead makes the
-    // hole open at the row you are actually over.
     let best = null;
     if (dir > 0) {
       for (const item of candidates) {
         if (item.y >= edge - 0.5 && (!best || item.y < best.y)) best = item;
       }
-      // Nothing past this edge is a place: the block is already the last thing there is (its own
-      // trailing gap is not a candidate). Stay put. Reaching back to the nearest gap above instead
-      // made the last row hop between the end of the note and the paragraph over it, every frame.
+      // Nothing past this edge is a place: the block is already the last thing there is. Stay put.
+      // Reaching back to the nearest place above instead made the last row hop every frame.
       if (!best) return null;
     } else if (dir < 0) {
-      // "Above" means the top of the row the pointer is on, and only that row: the nearest gap
-      // further up is across the blank line, so a nudge inside the first task used to lift the
-      // whole list past the heading.
-      const onRow = this.gapGeometry().some((item) => Math.abs(item.y - edge) < 0.5);
+      // "Above" means the top edge of the row the pointer is on, and only that row: the nearest
+      // place further up is across the blank line, so a nudge inside the first task used to lift
+      // the whole list past the heading.
+      const onRow = items.some((item) => Math.abs(item.y - edge) < 0.5);
       if (onRow) {
         best = candidates.find((item) => Math.abs(item.y - edge) < 0.5) || null;
         // The row is no place for this block (its own line, or another list's depth): stay put
@@ -613,6 +660,20 @@ const taskListPlugin = ViewPlugin.fromClass(class {
         const d = Math.abs(item.y - targetY);
         if (d < distance) { distance = d; best = item; }
       }
+    }
+    return best;
+  }
+
+  // Line mode: the gap nearest the pointer
+  gapTarget(clientY) {
+    const content = this.view.contentDOM.getBoundingClientRect();
+    const pointerY = Math.min(Math.max(clientY, content.top), content.bottom - 1);
+    let best = null;
+    let distance = Infinity;
+    for (const item of this.gapGeometry()) {
+      if (!item.gap) continue;
+      const d = Math.abs(item.y - pointerY);
+      if (d < distance) { distance = d; best = item; }
     }
     return best ? { gap: best.gap, y: best.y } : null;
   }
@@ -721,21 +782,26 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   }
 
   // Live reorder: the text moves now (no history), so the rows make room exactly like a sortable
-  // list. No blank-line separators during the preview: a pure reorder means hovering can never
-  // pile up empty lines; the separators are added once, when the item is dropped.
-  applyLiveMove(drag, gap) {
-    const plan = buildMove(this.view.state.doc, drag.block, gap, false, {
-      stripLeadingBlank: !drag.originText.startsWith('\n'),
-    });
+  // list. The text is the snapshot plus this one place, so the blank separators are already in the
+  // preview and nothing piles up: a hover that leads nowhere builds the same text and is skipped.
+  applyLiveMove(drag, placeId) {
+    const { origin } = drag;
+    const place = origin?.places[placeId];
+    if (!place) return false;
+    const plan = buildPlacement(origin, place);
     if (!plan) return false;
+    const change = minimalChange(this.view.state.doc.toString(), plan.text);
+    if (!change) return false;
+
     const lifted = drag.block;
     const height = drag.mode === 'row' ? blockPixelHeight(this.view, lifted) : 0;
-    drag.block = { from: plan.from, to: plan.to, startLine: plan.startLine, endLine: plan.endLine };
+    drag.plan = plan;
+    drag.block = plan.block;
     this.view.dispatch({
-      changes: plan.change,
+      changes: change,
       selection: { anchor: plan.anchor },
       annotations: [taskDragInternal.of(true), taskDragPreview.of(true), Transaction.addToHistory.of(false)],
-      effects: setTaskDrag.of(drag.block),
+      effects: setTaskDrag.of(plan.block),
     });
     if (drag.mode === 'row') this.slideRows(drag, lifted, height);
     return true;
@@ -829,24 +895,28 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   // is written as the whole text in one history step. A small diff against the pre-drag text cannot
   // be used here: if the app's copy lands between the rewind and the write, that diff is spliced
   // into the wrong text and the drop ends up as a leftover preview.
+  //
+  // The text on screen is already the drop: every preview was the snapshot with the block at one
+  // place, separators included, so there is nothing to add here.
   commitReorder(drag) {
     const view = this.view;
     if (view.destroyed) return;
-    const originState = drag.originState;
-    if (!originState) return;
-    const originText = drag.originText;
-    const previewText = view.state.doc.toString();
+    const origin = drag.origin;
+    if (!origin) return;
+    const finalText = view.state.doc.toString();
 
-    // Nothing moved: the preview already ended where it started, so only the caret needs putting back
-    if (previewText === originText) {
-      view.dispatch({ selection: originState.selection });
+    // Nothing moved: the preview ended where it started, so only the caret needs putting back
+    if (finalText === origin.text) {
+      view.dispatch({ selection: origin.state.selection });
       return;
     }
 
-    // The preview was a pure reorder; add the blank lines the final position needs, once
-    const withSeparators = addBlockSeparators(view.state.doc, drag.block);
+    // The caret belongs on the moved task, at the end of its marker
+    const line = view.state.doc.lineAt(Math.min(drag.block.from, view.state.doc.length));
+    const info = taskLineInfo(line.text);
+    const anchor = info ? line.from + Math.min(info.prefixEnd, line.text.length) : line.from;
 
-    const rewind = minimalChange(previewText, originText);
+    const rewind = minimalChange(finalText, origin.text);
     if (rewind) {
       view.dispatch({
         changes: rewind,
@@ -854,8 +924,8 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       });
     }
     view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: withSeparators.text },
-      selection: { anchor: Math.min(withSeparators.anchor, withSeparators.text.length) },
+      changes: { from: 0, to: view.state.doc.length, insert: finalText },
+      selection: { anchor: Math.min(anchor, finalText.length) },
       annotations: [taskDragInternal.of(true), isolateHistory.of('full')],
       userEvent: 'move.drop',
       scrollIntoView: true,
@@ -1037,17 +1107,9 @@ const animateSink = (view, { start, count, tail, blockHeight, betweenHeight }) =
 
 // A task owns its line plus any plain continuation lines (not another block)
 const getTaskBlock = (state, lineFrom) => {
-  const { doc } = state;
-  const line = doc.lineAt(lineFrom);
-  if (!isTaskLine(line.text) || isCodeLine(state, line.from)) return null;
-
-  let endNumber = line.number;
-  for (let number = line.number + 1; number <= doc.lines; number++) {
-    const next = doc.line(number);
-    if (!next.text.trim() || BLOCK_START_RE.test(next.text)) break;
-    endNumber = number;
-  }
-  return { from: line.from, to: doc.line(endNumber).to, startLine: line.number, endLine: endNumber };
+  const row = noteRows(state).rowAt(state.doc.lineAt(lineFrom).number);
+  if (!row) return null;
+  return { from: row.from, to: row.to, startLine: row.number, endLine: row.endLine };
 };
 
 // End of the Markdown list item that owns this line, including nested lists and continuations.
@@ -1102,69 +1164,140 @@ const joinListAbove = (lines, index) => {
   return at < index && at > 0 && isListLine(lines[at - 1]) ? at : index;
 };
 
-// Every place a block can be inserted: before a top-level block, between the items of any list (at
-// any depth, so nested tasks stay in their nested list), and the document end. Nothing lands inside
-// a paragraph. Each gap carries the indent of the line it sits on; a task only fills gaps at its
-// own indent (see `gapAllowed`). A blank line is not a place: it is the separator that ends the
-// block above it, so the block above keeps it.
-const collectGaps = (state) => {
+// ─── The note's rows ─────────────────────────────────────────────────────────
+
+// The note read as rows, once per version of the text. A row is a task line plus the plain lines
+// that continue it; the deeper tasks under it are not part of the row, because dragging a row moves
+// the row and not its sub-list.
+//
+// The places a block can be dropped at are read here too, so the drag, the drop and the block itself
+// all come from one reading of the note instead of three walks with their own rules.
+const rowsCache = new WeakMap();
+
+function readRow(state, number) {
   const { doc } = state;
-  if (!doc.length) return [{ pos: 0, indent: 0 }];
-
-  const gaps = [];
-  const seen = new Set();
-  const add = (pos, indent = lineIndent(doc, pos)) => {
-    if (pos < 0 || pos > doc.length) return;
-    const key = `${pos}:${indent}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    gaps.push({ pos, indent });
+  const line = doc.line(number);
+  const info = taskLineInfo(line.text);
+  let endLine = number;
+  for (let n = number + 1; n <= doc.lines; n++) {
+    const next = doc.line(n);
+    if (!next.text.trim() || BLOCK_START_RE.test(next.text)) break;
+    endLine = n;
+  }
+  return {
+    number,
+    from: line.from,
+    to: doc.line(endLine).to,
+    endLine,
+    // Columns, so four spaces and a tab agree: the drag compares these between rows
+    indent: lineIndent(doc, line.from),
+    // Characters, which is the unit the nested-line walks use
+    indentWidth: info.indent.length,
   };
+}
 
-  // Every rendered task line can be a drop target at its own indentation, even when the markdown
-  // parser does not call it a list item (extra indentation or a list continuation). Code lines are
-  // skipped: they do not render a checkbox.
-  for (let number = 1; number <= doc.lines; number++) {
-    const line = doc.line(number);
-    if (isTaskLine(line.text) && !isCodeLine(state, line.from)) add(line.from, lineIndent(doc, line.from));
+function noteRows(state) {
+  const { doc } = state;
+  const cached = rowsCache.get(doc);
+  if (cached) return cached;
+
+  if (!doc.length) {
+    const model = {
+      doc,
+      rows: [],
+      lists: [],
+      places: [{ pos: 0, indent: 0, line: 1, end: true }],
+      rowAt: () => null,
+    };
+    rowsCache.set(doc, model);
+    return model;
   }
 
-  const collectList = (list) => {
-    let lastLine = null;
-    let lastIndent = 0;
-    for (let item = list.firstChild; item; item = item.nextSibling) {
+  const rows = [];
+  for (let number = 1; number <= doc.lines; number++) {
+    const line = doc.line(number);
+    // A code line renders no checkbox, so it is never a row
+    if (isTaskLine(line.text) && !isCodeLine(state, line.from)) rows.push(readRow(state, number));
+  }
+  const rowAtLine = new Map(rows.map((row) => [row.number, row]));
+
+  // Every place a block can be inserted: before a top-level block, between the items of any list (at
+  // any depth, so nested tasks stay in their nested list), and the document end. Nothing lands
+  // inside a paragraph. Each place carries the indent of the line it sits on; a task only fills
+  // places at its own indent (see `gapAllowed`). A blank line is not a place: it is the separator
+  // that ends the block above it, so the block above keeps it.
+  const places = [];
+  const seen = new Map();
+  const addPlace = (pos, indent = lineIndent(doc, pos), end = false) => {
+    if (pos < 0 || pos > doc.length) return;
+    const key = `${pos}:${indent}`;
+    const existing = seen.get(key);
+    if (existing) {
+      // The end of the note can be the same spot as the place after the last list (a trailing
+      // newline makes both sit at doc.length): it still means "after everything", not "before the
+      // last line", so keep the end flag.
+      if (end) existing.end = true;
+      return;
+    }
+    // `line` is the line whose top the gap sits on; `end` is the place after the last line,
+    // where there is no line below it
+    const place = { pos, indent, line: doc.lineAt(pos).number, end };
+    seen.set(key, place);
+    places.push(place);
+  };
+
+  // Every task line is a place at its own indentation, even when the markdown parser does not call
+  // it a list item (extra indentation, or a list continuation)
+  for (const row of rows) addPlace(row.from, row.indent);
+
+  const lists = [];
+  const readList = (node) => {
+    const list = { indent: 0, items: [], lastLine: null, afterPos: 0 };
+    for (let item = node.firstChild; item; item = item.nextSibling) {
       if (item.name !== 'ListItem') continue;
       const indent = lineIndent(doc, item.from);
-      // Nested lists hold their own gaps, at their own depth
+      // Nested lists hold their own places, at their own depth
       for (let child = item.firstChild; child; child = child.nextSibling) {
-        if (child.name === 'BulletList' || child.name === 'OrderedList') collectList(child);
+        if (child.name === 'BulletList' || child.name === 'OrderedList') readList(child);
       }
-      lastLine = doc.lineAt(item.to);
-      lastIndent = indent;
+      const row = rowAtLine.get(doc.lineAt(item.from).number);
+      if (row) list.items.push(row);
+      list.lastLine = doc.lineAt(item.to);
+      list.indent = indent;
     }
-    // The gap right after the list, so a task can become its last item without leaving the list
-    if (lastLine) add(Math.min(lastLine.to + 1, doc.length), lastIndent);
+    // The place right after the list, so a task can become its last item without leaving the list
+    if (list.lastLine) {
+      list.afterPos = Math.min(list.lastLine.to + 1, doc.length);
+      addPlace(list.afterPos, list.indent);
+    }
+    lists.push(list);
   };
 
   const tree = syntaxTree(state);
   for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-    if (node.name === 'BulletList' || node.name === 'OrderedList') collectList(node);
-    else add(node.from, 0);
+    if (node.name === 'BulletList' || node.name === 'OrderedList') readList(node);
+    else addPlace(node.from, 0);
   }
   // A document that starts with blank lines has no node at the very start
-  add(0, 0);
-  add(doc.length, 0);
+  addPlace(0, 0);
+  addPlace(doc.length, 0, true);
 
-  return gaps.sort((a, b) => a.pos - b.pos);
-};
+  const model = {
+    doc,
+    rows,
+    lists,
+    places: places.sort((a, b) => a.pos - b.pos),
+    rowAt: (lineNumber) => rowAtLine.get(lineNumber) || null,
+  };
+  rowsCache.set(doc, model);
+  return model;
+}
+
+const collectGaps = (state) => noteRows(state).places;
 
 // A task only fills gaps at its own indent: a small drag can never yank a nested task out of its
 // list, and a top-level task never lands between nested items.
 const gapAllowed = (gap, indent) => gap.indent === indent;
-
-// Gaps sit on a list marker (after the indent), while a block starts at its line start: compare
-// the lines they belong to, not the raw positions.
-const sameLine = (doc, a, b) => doc.lineAt(a).from === doc.lineAt(b).from;
 
 // Smallest change between two versions of the text, so the undo step and the reparse stay small
 const minimalChange = (prev, next) => {
@@ -1181,12 +1314,18 @@ const minimalChange = (prev, next) => {
   return { from: start, to: endPrev, insert: next.slice(start, endNext) };
 };
 
-// Where a task block lands when moved into a gap: the text, the change to apply and the block's new
-// range. Returned (not applied) so the live-reorder drag can preview it and the drop commit it.
-const buildMove = (doc, block, gap, separators = true, options = {}) => {
-  const { stripLeadingBlank = false } = options;
+// The text lines of a document, as an array
+const docLines = (doc) => {
   const lines = [];
   for (let number = 1; number <= doc.lines; number++) lines.push(doc.line(number).text);
+  return lines;
+};
+
+// Where a task block lands when moved into a gap: the text, the change to apply and the block's new
+// range. Returned (not applied) so the line preview can show it.
+const buildMove = (doc, block, gap, separators = true, options = {}) => {
+  const { stripLeadingBlank = false } = options;
+  const lines = docLines(doc);
 
   const startIdx = block.startLine - 1;
   const count = block.endLine - block.startLine + 1;
@@ -1255,35 +1394,97 @@ const buildMove = (doc, block, gap, separators = true, options = {}) => {
   return { change, nextText, anchor, from, to, startLine: blockIdx + 1, endLine: blockIdx + count };
 };
 
-// The blank line a task block needs when prose follows it. Used once, on drop, by the live
-// reorder preview (which itself only reorders lines), so hovering cannot accumulate empty lines.
-// No separator is added above the block: prose above a bullet list needs none.
-const addBlockSeparators = (doc, block) => {
-  const lines = [];
-  for (let number = 1; number <= doc.lines; number++) lines.push(doc.line(number).text);
-  const startIdx = block.startLine - 1;
+// The whole note with the dragged block at one place, built from the snapshot taken when the drag
+// began and nothing else. Every hover is this same build with a different place, so previews never
+// stack on each other, the blank separator is part of the preview instead of appearing at the drop,
+// and the drop is simply the last preview written once.
+//
+// Returns the text, the block's range and caret position in it, and where each place of the
+// snapshot sits in that text: `indexOf` gives a 0-based line index, or -1 when the block itself is
+// on that place. The document-end place maps to `lines.length` (append after the last line).
+const buildPlacement = (origin, place) => {
+  const { lines: originLines, block } = origin;
+  const start = block.startLine - 1;
   const count = block.endLine - block.startLine + 1;
-  if (startIdx < 0 || startIdx + count > lines.length) return { text: doc.toString(), anchor: block.from };
+  const moving = originLines.slice(start, start + count);
 
-  const anchorAt = (index, firstText) => {
-    const text = lines[index] ?? firstText ?? "";
-    const info = taskLineInfo(text);
-    let from = 0;
-    for (let i = 0; i < index; i++) from += lines[i].length + 1;
-    return from + (info ? Math.min(info.prefixEnd, text.length) : 0);
-  };
+  // The block lifted out: the rows below it move up by its size
+  const lines = originLines.slice(0, start).concat(originLines.slice(start + count));
 
-  const at = joinListAbove(lines, startIdx);
-  const next = startIdx + count < lines.length ? lines[startIdx + count] : null;
-  const piece = lines.slice(startIdx, startIdx + count);
-  if (needsBlank(next)) piece.push('');
-  if (piece.length === count && at === startIdx) {
-    return { text: doc.toString(), anchor: anchorAt(startIdx, lines[startIdx]) };
+  // A block with a blank line on both sides leaves two blanks behind: keep one between them
+  let seam = -1;
+  if (start > 0 && start < lines.length
+    && lines[start - 1].trim() === '' && lines[start].trim() === '') {
+    lines.splice(start, 1);
+    seam = start;
   }
 
-  // Appending to the list above swallows the blank separator the preview left in front of the task
-  lines.splice(at, startIdx - at + count, ...piece);
-  return { text: lines.join('\n'), anchor: anchorAt(at, piece[0]) };
+  // Where the block goes, in the lifted note
+  let at;
+  if (place.end) at = lines.length;
+  else {
+    const before = place.line - 1;
+    // A place inside the block is the block's own: there is nothing to move
+    if (before >= start && before <= start + count - 1) return null;
+    at = before < start ? before : before - count;
+    if (seam >= 0) {
+      if (at === seam) return null;
+      if (at > seam) at -= 1;
+    }
+  }
+
+  // A gap just under a list means "append to that list": go back over the blank separator so the
+  // task lands under the last item instead of starting a second list after it
+  at = joinListAbove(lines, at);
+
+  const piece = moving.slice();
+  const next = at < lines.length ? lines[at] : null;
+  // Prose directly after a task reads as part of that item, so one blank line separates them.
+  // Prose above a task needs none: a bullet list can interrupt a paragraph.
+  if (needsBlank(next)) piece.push('');
+
+  lines.splice(at, 0, ...piece);
+
+  // A block that was at the very top can leave its separator behind as a leading blank
+  let blockIndex = at;
+  let stripped = false;
+  if (!origin.startsBlank && lines.length > 1 && lines[0].trim() === '') {
+    lines.shift();
+    blockIndex = Math.max(0, blockIndex - 1);
+    stripped = true;
+  }
+
+  // Where each line of the snapshot is now. The block's own lines are gone (-1), and so is a
+  // blank the seam swallowed. Lines from the insertion down move by the piece's size.
+  const lineMap = [];
+  for (let index = 0; index < originLines.length; index++) {
+    if (index >= start && index <= start + count - 1) { lineMap.push(-1); continue; }
+    if (seam >= 0 && index === start + count) { lineMap.push(-1); continue; }
+    let mapped = index < start ? index : index - count - (seam >= 0 && index > start + count ? 1 : 0);
+    if (mapped >= at) mapped += piece.length;
+    if (stripped) mapped -= 1;
+    lineMap.push(mapped);
+  }
+
+  const starts = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const last = blockIndex + count - 1;
+  const from = starts[blockIndex];
+  const to = starts[last] + lines[last].length;
+  const info = taskLineInfo(lines[blockIndex]);
+
+  return {
+    text: lines.join('\n'),
+    lines,
+    at,
+    block: { startLine: blockIndex + 1, endLine: blockIndex + count, from, to },
+    anchor: from + Math.min(info ? info.prefixEnd : 0, lines[blockIndex].length),
+    indexOf: (p) => (p.end ? lines.length : lineMap[p.line - 1]),
+  };
 };
 
 // Move a whole task block into a gap, as one transaction: undo puts it back in one step, and the
