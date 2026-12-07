@@ -14,7 +14,7 @@
  * inside a paragraph: see `collectGaps` / `moveTaskBlock`.
  */
 
-import { Annotation, EditorState, Facet, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { EditorState, Facet, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
@@ -28,14 +28,6 @@ import { syntaxTree } from '@codemirror/language';
 export const taskDragMode = Facet.define({
   combine: (values) => (values.length ? values[values.length - 1] : 'row'),
 });
-
-// Tags the drag's own transactions, so the plugin does not tear down its drag halfway through
-const taskDragInternal = Annotation.define();
-
-// Tags only the live preview, not the drop. The preview is the drag rearranging the text under the
-// pointer, not an edit of the note: reporting it to the app hands it a copy that is a moment old,
-// and the editor writes that copy back as a whole-document change, which ends the drag mid-move.
-export const taskDragPreview = Annotation.define();
 
 // `- [ ] text` / `- [x] text`, the GFM task form (bullets and ordered items). A task needs a space
 // (or the line end) after the closing bracket: `- [ ]word` is not a checkbox, same as GFM.
@@ -231,12 +223,12 @@ const taskListPlugin = ViewPlugin.fromClass(class {
         || syntaxTree(update.startState) !== syntaxTree(update.state)) {
       this.decorations = buildTaskDecorations(update.view);
     }
-    // An outside change (undo, agent edit) invalidates the block being dragged. The drag's own
-    // transactions (live reorder) must not cancel it.
-    if (this.drag && update.docChanged
-        && !update.transactions.some((tr) => tr.annotation(taskDragInternal))) {
-      this.clearDragDom();
-    }
+    // Any outside edit (undo, an agent change) ends the drag: its places describe text that has
+    // just changed. The drag writes nothing, so there is nothing to rewind.
+    if (this.drag && update.docChanged) this.clearDragDom();
+    // Scrolling mounts rows the preview has not drawn on yet; draw on the next frame, after the
+    // view update has finished rebuilding the DOM
+    if (this.drag && update.viewportChanged) this.scheduleFrame();
   }
 
   destroy() {
@@ -260,12 +252,12 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     if (places.length < 2) return;
     this.gapGeom = null;
 
-    // Everything the drag needs to know about the note, read once: the block, every place it can
-    // land at, and the text as it was. A preview is built from this, never from the last preview,
-    // so hovers cannot pile moves on top of each other and the drop is one write.
+    // The note as it was when the line was picked up, read once. The drag never edits it: every
+    // preview is built from this same snapshot and drawn with transforms, and the drop writes one
+    // ordinary change. Because the text does not move under the pointer, the places a row can be
+    // dropped at stay at fixed positions for the whole drag, so the choice can be made from the
+    // pointer's distance to them alone (see `placeTarget`): no threshold, no memory of the path.
     const origin = mode === 'line' ? null : {
-      text: doc.toString(),
-      state: this.view.state,
       lines: docLines(doc),
       block: { startLine: block.startLine, endLine: block.endLine },
       places,
@@ -284,18 +276,23 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       mode,
       block,
       origin,
-      // The place the text on screen was built from, once a preview has been applied
-      placeId: null,
-      plan: null,
-      // Line mode only: the gaps are rebuilt as the text changes
+      // The place the preview currently shows (null: no hole, the row sits where it was picked up)
+      previewId: null,
+      // The place under the pointer, which is where the drop goes
+      target: null,
+      // Line mode only: the gaps of the text on screen
       gaps: mode === 'line' ? places : null,
       gapsDoc: this.view.state.doc,
       gapNow: null,
       marker,
       ghost: null,
       grab: null,
-      firstLineText: null,
-      slides: [],
+      // Frozen geometry. Places and line heights are measured once, in the content's own
+      // coordinates, and reused for the whole drag: the layout cannot move, so neither can they.
+      placeY: new Map(),
+      placeWidth: 0,
+      heights: new Map(),
+      applied: null,
       pointer: { y: event.clientY },
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -360,7 +357,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   }
 
   // One pass over the current pointer position. Called on drop too, so the pointer's last position
-  // always wins even if the rows have not caught up with it yet.
+  // always wins even if no frame ran since it stopped.
   tick() {
     const drag = this.drag;
     if (!drag || !drag.moved || this.view.destroyed) return;
@@ -372,26 +369,22 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     if (drag.ghost) this.positionRowClone(y);
 
     if (drag.mode !== 'line') {
-      let target = this.placeTarget(y);
-      // Hysteresis: once a place is taken, the pointer must pass the midpoint between the two
-      // places and keep going for GAP_HYSTERESIS_PX before the rows move again. A hand that wobbles
-      // on the boundary therefore cannot make the list flip back and forth. Scrolling re-targets at
-      // once.
-      if (target && drag.placeId !== null && target.id !== drag.placeId && !scroll.scrolled) {
-        const currentY = this.placeNowScreenY();
-        if (currentY !== null && Math.abs(y - target.y) + 2 * GAP_HYSTERESIS_PX > Math.abs(y - currentY)) {
-          target = null;
-        }
-      }
-      // Move the text as the pointer crosses a place: the rows themselves make room. A place that
-      // leads back to the text already on screen simply builds nothing, and is not remembered.
-      if (target && target.id !== drag.placeId && this.applyLiveMove(drag, target.id)) {
-        drag.placeId = target.id;
+      // The place under the pointer decides the drop. Nothing else does: the preview only draws,
+      // so it cannot move the places it is measured against.
+      const target = this.placeTarget(y);
+      drag.target = target;
+      const id = target ? target.id : null;
+      if (id !== drag.previewId) {
+        drag.previewId = id;
+        this.applyPreview(drag, id);
+      } else {
+        // Newly rendered rows (a scroll during the drag) need the same offsets
+        this.applyOffsets(drag, drag.applied);
       }
       drag.marker.style.display = 'none';
     } else {
       let target = this.gapTarget(y);
-      // Same hysteresis as the row drag, on the gap the line currently sits in
+      // Same hysteresis as before, on the gap the line currently sits in
       if (target && drag.gapNow && target.gap.pos !== drag.gapNow.pos && !scroll.scrolled) {
         const currentY = this.gapNowScreenY();
         if (currentY !== null && Math.abs(y - target.y) + 2 * GAP_HYSTERESIS_PX > Math.abs(y - currentY)) {
@@ -403,15 +396,6 @@ const taskListPlugin = ViewPlugin.fromClass(class {
 
     // Keep scrolling while the pointer rests near an edge, and re-target as the rows slide past it
     if (scroll.atEdge) this.scheduleFrame();
-  }
-
-  // Screen y of the gap the row sits in, for the hysteresis check: the gap on its own top edge,
-  // which is where the row will go back to if it is moved nowhere
-  placeNowScreenY() {
-    const drag = this.drag;
-    if (!drag) return null;
-    const { doc } = this.view.state;
-    return gapScreenY(this.view, { pos: doc.lineAt(drag.block.from).from });
   }
 
   // Screen y of the gap the line currently sits in, for the hysteresis check
@@ -433,46 +417,55 @@ const taskListPlugin = ViewPlugin.fromClass(class {
 
     drag.pointer = { y: event.clientY };
 
-    if (drag.mode !== 'line') {
-      // Catch up with wherever the pointer stopped, then land the whole drag as one undo step
-      if (drag.moved) this.tick();
-      // The copy has to outlive the commit: blank separators can move the row by a line, so its
-      // landing spot is measured after the document has settled
-      const clone = drag.ghost;
-      drag.ghost = null;
+    if (drag.mode === 'line') {
+      const gap = drag.moved ? this.gapAt(event.clientY) : null;
+      const { block } = drag;
       this.finishDrag();
-      this.commitReorder(drag);
-      if (clone) this.settleClone(clone, drag);
+      if (gap) moveTaskBlock(this.view, block, gap);
       return;
     }
 
-    const gap = drag.moved ? this.gapAt(event.clientY) : null;
-    const { block } = drag;
+    // Catch up with wherever the pointer stopped, then land the whole drag as one edit
+    if (drag.moved) this.tick();
+    const target = drag.moved ? drag.target : null;
+    const clone = drag.ghost;
+    drag.ghost = null;
+    // The rows go back to their real places before the move is written: the drop then changes the
+    // text only, onto rows that are already exactly where the new layout will put them.
+    this.clearPreview(drag);
     this.finishDrag();
-    if (gap) moveTaskBlock(this.view, block, gap);
+    const plan = target ? this.applyDrop(drag, target) : null;
+    if (clone) {
+      const row = lineRow(this.view, plan ? plan.startLine : drag.block.startLine);
+      this.settleClone(clone, row ? row.getBoundingClientRect() : null);
+    }
   }
 
-  // A cancelled drag (Escape, pointercancel) must not leave the note in the preview order: those
-  // live moves were never written to history, so rewind them. An outside edit is different — there
-  // the drag is simply dropped and the other change stays (see `update`).
+  // The drop: one ordinary change, written against the text the drag started from. The editor's
+  // history records the move exactly once, and every update listener (the app's copy, the undo
+  // pill) sees it like any other edit.
+  applyDrop(drag, target) {
+    const { view } = this;
+    const doc = view.state.doc;
+    const plan = buildMove(doc, drag.block, target.place, true, {
+      stripLeadingBlank: !doc.toString().startsWith('\n'),
+    });
+    if (!plan) return null;
+    view.dispatch({
+      changes: plan.change,
+      selection: { anchor: plan.anchor },
+      annotations: isolateHistory.of('full'),
+      userEvent: 'move.drop',
+      scrollIntoView: true,
+    });
+    return plan;
+  }
+
+  // A cancelled drag (Escape, pointercancel, an outside edit) has nothing to rewind: the note was
+  // never touched. Only the drawing goes.
   cancelDrag() {
-    const drag = this.drag;
-    if (!drag) return;
-    const origin = drag.origin;
-    const current = this.view.state.doc.toString();
+    if (!this.drag) return;
     this.finishDrag();
-    if (!origin || this.view.destroyed) return;
-    // Notify the React value with the rewind, then restore the pre-drag history/selection.
-    if (current !== origin.text) {
-      const change = minimalChange(current, origin.text);
-      if (change) {
-        this.view.dispatch({
-          changes: change,
-          annotations: [taskDragInternal.of(true), Transaction.addToHistory.of(false)],
-        });
-      }
-    }
-    if (origin.state) this.view.setState(origin.state);
   }
 
   finishDrag() {
@@ -486,6 +479,7 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   clearDragDom() {
     const drag = this.drag;
     if (!drag) return;
+    this.clearPreview(drag);
     this.drag = null;
     this.gapGeom = null;
     if (this.frame) {
@@ -494,7 +488,6 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     }
     drag.marker.remove();
     drag.ghost?.remove();
-    for (const { animation } of drag.slides) animation.cancel();
     document.removeEventListener('pointermove', this.onPointerMove);
     document.removeEventListener('pointerup', this.onPointerUp);
     document.removeEventListener('pointercancel', this.onPointerCancel);
@@ -506,8 +499,126 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     this.view.dom.classList.remove('cm-task-lifting');
   }
 
-  // The drop targets of the document as it is *now*: a live reorder changes the text, so the list is
-  // rebuilt when the document changes and reused for every frame in between.
+  // ── the preview ──
+
+  // Show the drop by drawing it. The rows between the row's place and the target are translated to
+  // exactly where the finished move will put them, so the target's row becomes an empty gap and the
+  // list makes room — the same motion as before, with the note's text untouched. `null` puts every
+  // row back (no place under the pointer, or its own place).
+  applyPreview(drag, placeId) {
+    if (placeId === null) {
+      drag.applied = null;
+      this.applyOffsets(drag, null);
+      return;
+    }
+    const plan = buildPlacement(drag.origin, drag.origin.places[placeId]);
+    if (!plan) {
+      drag.applied = null;
+      this.applyOffsets(drag, null);
+      return;
+    }
+    drag.applied = this.previewOffsets(drag, plan);
+    this.applyOffsets(drag, drag.applied);
+  }
+
+  // How far each line of the note has to travel for the preview to be the finished move. The
+  // preview is the same lines in a different order, so a line's new top is the sum of the heights
+  // of the lines above it in the preview; its offset is that minus the heights above it now.
+  // Lines the block leaves behind (its own, and a blank the move swallows) have no offset: they are
+  // hidden under the copy, and the rows around them close over them.
+  //
+  // The blank separator the move adds (between a task and the prose after it) is counted as zero
+  // here, deliberately: reserving it showed an empty line under the task while the copy was still
+  // floating, which reads as a blank line already in the note. The cost is that the rows below sit
+  // one line high during the hover and drop into place when the line is written.
+  previewOffsets(drag, plan) {
+    const { origin } = drag;
+    const { lineMap } = plan;
+    const total = origin.lines.length;
+
+    // Reverse map: preview line index → line of the note (the block's own lines and a blank the
+    // move invents have none)
+    const originOf = new Array(plan.lines.length).fill(-1);
+    for (let index = 0; index < total; index++) {
+      const at = lineMap[index];
+      if (at >= 0) originOf[at] = index;
+    }
+    // Where the block sits in the preview, and the lines it came from: it is drawn lifted, so its
+    // own slots have no origin, but they still take their real height — a tall, wrapped block has
+    // to push the rows below it as far as it will after the drop.
+    const blockAt = plan.block.startLine - 1;
+    const blockCount = plan.block.endLine - plan.block.startLine + 1;
+    const blockFrom = origin.block.startLine - 1;
+    const previewTop = new Array(plan.lines.length + 1);
+    previewTop[0] = 0;
+    for (let at = 0; at < plan.lines.length; at++) {
+      let height;
+      if (originOf[at] >= 0) height = this.lineHeight(drag, originOf[at]);
+      else if (at >= blockAt && at < blockAt + blockCount) {
+        height = this.lineHeight(drag, blockFrom + (at - blockAt));
+      } else {
+        // An invented line is the blank separator: zero, see above
+        height = 0;
+      }
+      previewTop[at + 1] = previewTop[at] + height;
+    }
+
+    const offsets = new Map();
+    let nowTop = 0;
+    for (let index = 0; index < total; index++) {
+      const at = lineMap[index];
+      if (at >= 0) offsets.set(index, previewTop[at] - nowTop);
+      nowTop += this.lineHeight(drag, index);
+    }
+    return offsets;
+  }
+
+  // Height of one line of the note, read once. The note cannot change during the drag, so a line
+  // keeps its height: wrapped paragraphs are measured, everything else comes from the layout.
+  lineHeight(drag, index) {
+    const cached = drag.heights.get(index);
+    if (cached !== undefined) return cached;
+    const { doc } = this.view.state;
+    const line = doc.line(Math.min(index + 1, doc.lines));
+    const row = lineRow(this.view, line.number);
+    const height = row
+      ? row.getBoundingClientRect().height
+      : this.view.lineBlockAt(line.from).height;
+    drag.heights.set(index, height);
+    return height;
+  }
+
+  // Write the offsets as transforms. The transition class makes a target change slide the rows
+  // there, and it stays on for the whole drag: taking it off when the hole closes again (pointer
+  // back over the row, or off the text) left nothing to animate, so the rows snapped home. Only
+  // `clearPreview` removes it, so a drop or a cancel is still instant.
+  applyOffsets(drag, offsets) {
+    const { view } = this;
+    if (offsets) view.dom.classList.add('cm-task-previewing');
+    for (const el of view.contentDOM.children) {
+      if (!el.classList.contains('cm-line')) continue;
+      const index = view.state.doc.lineAt(view.posAtDOM(el, 0)).number - 1;
+      const offset = offsets ? offsets.get(index) : 0;
+      const value = offset ? `translateY(${Math.round(offset * 100) / 100}px)` : '';
+      if (el.style.transform !== value) el.style.transform = value;
+    }
+  }
+
+  // Drop or cancel: the rows go back to their real places. The class is removed first, so the
+  // transform change is instant instead of sliding back from under the pointer.
+  clearPreview(drag) {
+    if (!drag) return;
+    this.view.dom.classList.remove('cm-task-previewing');
+    for (const el of this.view.contentDOM.children) {
+      if (el.classList.contains('cm-line') && el.style.transform) el.style.transform = '';
+    }
+    drag.previewId = null;
+    drag.target = null;
+    drag.applied = null;
+  }
+
+  // Line mode only: the gaps of the text on screen, measured once per (scroll position, width,
+  // height) instead of once per gap per pointer event (`gapScreenY` is a real measurement).
   gapList() {
     const drag = this.drag;
     const { doc } = this.view.state;
@@ -518,11 +629,8 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     return drag.gaps;
   }
 
-  // Screen y of the gaps on screen, measured once per (document, scroll position) instead of once
-  // per gap per pointer event: `coordsAtPos` is a real measurement and there is one per gap.
   gapGeometry() {
     const { view } = this;
-    const drag = this.drag;
     const { doc } = view.state;
     const scroller = this.scrollerOf();
     const scroll = scroller ? scroller.scrollTop : 0;
@@ -533,133 +641,133 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       && cached.width === width && cached.height === height) return cached.items;
 
     const items = [];
-    if (drag?.origin) {
-      // Every place of the snapshot, at the line it has in the text on screen now
-      const { places } = drag.origin;
-      for (let id = 0; id < places.length; id++) {
-        const place = places[id];
-        const index = this.placeIndex(place);
-        const pos = index >= doc.lines ? doc.length : doc.line(index + 1).from;
-        // Nothing off screen can be dropped on anyway
-        if (pos < view.viewport.from || pos > view.viewport.to) continue;
-        const y = gapScreenY(view, { pos });
-        if (y !== null) items.push({ id, place, index, y });
-      }
-    } else {
-      for (const gap of this.gapList()) {
-        // Nothing off screen can be dropped on anyway
-        if (gap.pos < view.viewport.from || gap.pos > view.viewport.to) continue;
-        const y = gapScreenY(view, gap);
-        if (y !== null) items.push({ gap, y });
-      }
+    for (const gap of this.gapList()) {
+      // Nothing off screen can be dropped on anyway
+      if (gap.pos < view.viewport.from || gap.pos > view.viewport.to) continue;
+      const y = gapScreenY(view, gap);
+      if (y !== null) items.push({ gap, y });
     }
     this.gapGeom = { doc, scroll, width, height, items };
     return items;
   }
 
-  // 0-based index of the line a snapshot place sits above, in the text on screen. A place whose
-  // line the block covers maps to the block's own top edge, where the gap it stands for is now.
-  placeIndex(place) {
+  // The places a row can be dropped at, in the content's own coordinates. Read once per place and
+  // kept for the whole drag: the text cannot change, so a place cannot either — this is what keeps
+  // the choice stable while the rows around it move.
+  placeGeometry() {
+    const { view } = this;
     const drag = this.drag;
-    const plan = drag.plan;
-    const index = plan
-      ? plan.indexOf(place)
-      : (place.end ? this.view.state.doc.lines : place.line - 1);
-    return index < 0 ? drag.block.startLine - 1 : index;
+    const content = view.contentDOM.getBoundingClientRect();
+    if (drag.placeWidth !== content.width) {
+      drag.placeY.clear();
+      drag.placeWidth = content.width;
+    }
+    const { doc } = view.state;
+    const items = [];
+    for (let id = 0; id < drag.origin.places.length; id++) {
+      const place = drag.origin.places[id];
+      const pos = place.end ? doc.length : place.pos;
+      // Nothing off screen can be dropped on anyway
+      if (pos < view.viewport.from || pos > view.viewport.to) continue;
+      let y = drag.placeY.get(id);
+      if (y === undefined) {
+        const screen = gapScreenY(view, place);
+        if (screen === null) continue;
+        y = screen - content.top;
+        drag.placeY.set(id, y);
+      }
+      items.push({ id, place, index: place.end ? doc.lines : place.line - 1, y });
+    }
+    return items;
   }
 
-  // The rendered row whose layout box contains this screen y. CodeMirror may render the whole note
-  // (the scroller is the outer wrapper), so this walks the line elements; every read after the
-  // first comes from the same clean layout, which keeps a pointer frame cheap.
-  rowAtY(clientY) {
-    const content = this.view.contentDOM;
-    const parent = content.offsetParent || content.parentElement;
-    const base = parent
-      ? parent.getBoundingClientRect().top + parent.clientTop - parent.scrollTop
-      : content.getBoundingClientRect().top;
-    for (const el of content.children) {
+  // The rendered row whose layout box contains this y (content coordinates). CodeMirror may render
+  // the whole note (the scroller is the outer wrapper), so this walks the line elements. The
+  // position is the row's layout top, with any preview transform taken back off, so the answer
+  // never depends on where the preview has drawn the row.
+  rowAtY(contentY, contentTop) {
+    for (const el of this.view.contentDOM.children) {
       if (!el.classList.contains('cm-line')) continue;
-      const top = base + el.offsetTop;
-      const bottom = top + el.offsetHeight;
-      if (clientY >= top && clientY < bottom) return el;
+      // Both edges come from the painted rect: `offsetHeight` rounds to device pixels here
+      // (82.46px painted reads as 87), which made a paragraph's box overlap the line below it and
+      // swallow the landing spot on that line's top edge.
+      const rect = el.getBoundingClientRect();
+      const top = rowTop(el, rect) - contentTop;
+      if (contentY >= top && contentY < top + rect.height) return { el, top, height: rect.height };
     }
     return null;
   }
 
-  // The place under the pointer for a dragged row: the row under the pointer decides the side of it
-  // (above or below its midpoint), and the nearest place past that edge wins. Direction beats
-  // distance: the place nearest to a row's bottom edge is the one above it, which with a blank line
-  // between two tasks is a no-op, so distance alone made the drag look stuck until the pointer had
-  // crossed a whole second row.
+  // The place under the pointer: the nearest place on the side of the block the pointer is on —
+  // below it when dragging down, above it when dragging up. Distance is measured from the pointer
+  // itself, not from the edge of the printed row it happens to be on: a row-anchored measurement
+  // asked "above or below this line?" once per printed line, so a paragraph or a plain list, which
+  // have no places of their own inside, flipped between the place before and the place after on
+  // every line — the rows below lifted, dropped and lifted again on one steady downward drag.
+  // Distance from the pointer changes only at the middle of the space between two places, so a
+  // downward drag can move the hole forward but never back.
+  //
+  // The dragged block itself is not a target: while the pointer is on its lines nothing is shown,
+  // which is what makes a press alone change nothing.
   placeTarget(clientY) {
     const drag = this.drag;
+    const { view } = this;
     // The row can be dragged past the last line, where there is no text left to aim at. Clamping to
     // the text keeps the hole at the nearest end instead of freezing the list while the copy floats
     // over the rest of the page.
-    const content = this.view.contentDOM.getBoundingClientRect();
-    const pointerY = Math.min(Math.max(clientY, content.top), content.bottom - 1);
-    let targetY;
-    let edge = null;
-    let dir = 0;
+    //
+    // Half a pixel in from the top edge, not exactly on it: a pointer held over the title/tags above
+    // the text clamps to this point, and `rowAtY` tests `y >= row top`. Once the preview has moved
+    // the first row down, taking that offset back off lands its top a rounding hair *below* the
+    // edge (0.00001px), so the test missed the row, the choice fell through to the painted
+    // coordinates in `posAtCoords`, and those are the preview's own output: the answer flipped on
+    // every pointer event and the first row bounced at pointer speed. Half a pixel can never be
+    // outside the row, so the fall-back is not reached from the edge.
+    const content = view.contentDOM.getBoundingClientRect();
+    const pointerY = Math.min(Math.max(clientY, content.top + 0.5), content.bottom - 1) - content.top;
 
-    // The row under the pointer, in layout coordinates. Not `elementFromPoint`: the rows are
-    // sliding while they make room, so the row that looks like it is under the cursor can be a
-    // different one from the row that actually is, and the places below are measured from layout.
-    const row = this.rowAtY(pointerY);
-    if (row && row.textContent.trim() !== '') {
-      const top = rowTop(row);
-      const height = row.offsetHeight;
-      // Below the midpoint means "after this row": its bottom edge, and the place on that side
-      dir = pointerY < top + height / 2 ? -1 : 1;
-      edge = dir < 0 ? top : top + height;
-      targetY = edge;
-    } else if (row) {
-      // A blank line is the separator that ends the block above it, so it is not a place of its
-      // own: the place under the pointer there is the start of the next block, just below it
-      dir = 1;
-      edge = rowTop(row);
-      targetY = edge;
-    } else {
-      // Pointer outside the painted page: fall back to CodeMirror's mapping
-      const at = this.view.posAtCoords({ x: content.left + Math.min(12, content.width / 2), y: pointerY });
-      if (at === null) return null;
-      const coords = this.view.coordsAtPos(at, 1) || this.view.coordsAtPos(at, -1);
-      if (!coords) return null;
-      const fraction = (pointerY - coords.top) / Math.max(1, coords.bottom - coords.top);
-      targetY = fraction < 0.5 ? coords.top : coords.bottom;
+    // The row under the pointer, in layout coordinates. Not `elementFromPoint`: the rows are drawn
+    // at their preview positions, so the row that looks like it is under the cursor can be a
+    // different one from the row that actually is.
+    const row = this.rowAtY(pointerY, content.top);
+    if (row) {
+      const number = view.state.doc.lineAt(view.posAtDOM(row.el, 0)).number;
+      if (number >= drag.block.startLine && number <= drag.block.endLine) return null;
     }
 
-    const items = this.gapGeometry();
+    let targetY = pointerY;
+    if (!row) {
+      // Pointer outside the painted page: fall back to CodeMirror's mapping
+      const at = view.posAtCoords({ x: content.left + Math.min(12, content.width / 2), y: clientY });
+      if (at === null) return null;
+      const coords = view.coordsAtPos(at, 1) || view.coordsAtPos(at, -1);
+      if (!coords) return null;
+      targetY = (clientY < (coords.top + coords.bottom) / 2 ? coords.top : coords.bottom) - content.top;
+    }
+
+    const items = this.placeGeometry();
     const own = drag.block.startLine - 1;
-    const candidates = items.filter((item) =>
-      // Its own place: picking the task up and putting it back changes nothing
-      item.index !== own && gapAllowed(item.place, drag.origin.indent));
+    const ownTop = view.lineBlockAt(drag.block.from).top;
+    const down = targetY > ownTop;
+
+    // A printed row that is another depth's place is no place for this block: stay put, so a
+    // nested task cannot be pulled out of its list by a nudge.
+    if (row) {
+      const foreign = items.some((item) => Math.abs(item.y - row.top) < 0.5
+        && !gapAllowed(item.place, drag.origin.indent));
+      if (foreign) return null;
+    }
 
     let best = null;
-    if (dir > 0) {
-      for (const item of candidates) {
-        if (item.y >= edge - 0.5 && (!best || item.y < best.y)) best = item;
-      }
-      // Nothing past this edge is a place: the block is already the last thing there is. Stay put.
-      // Reaching back to the nearest place above instead made the last row hop every frame.
-      if (!best) return null;
-    } else if (dir < 0) {
-      // "Above" means the top edge of the row the pointer is on, and only that row: the nearest
-      // place further up is across the blank line, so a nudge inside the first task used to lift
-      // the whole list past the heading.
-      const onRow = items.some((item) => Math.abs(item.y - edge) < 0.5);
-      if (onRow) {
-        best = candidates.find((item) => Math.abs(item.y - edge) < 0.5) || null;
-        // The row is no place for this block (its own line, or another list's depth): stay put
-        if (!best) return null;
-      }
-    }
-    if (!best) {
-      let distance = Infinity;
-      for (const item of candidates) {
-        const d = Math.abs(item.y - targetY);
-        if (d < distance) { distance = d; best = item; }
-      }
+    let distance = Infinity;
+    for (const item of items) {
+      // Its own place: picking the task up and putting it back changes nothing
+      if (item.index === own || !gapAllowed(item.place, drag.origin.indent)) continue;
+      // Only the side the pointer is on: a place behind the block is a place the drag has left,
+      // and letting it win is what made a small downward move preview an upward one
+      if (down ? item.y < ownTop - 0.5 : item.y > ownTop + 0.5) continue;
+      const d = Math.abs(item.y - targetY);
+      if (d < distance) { distance = d; best = item; }
     }
     return best;
   }
@@ -720,7 +828,6 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       // grow with it or the whole row would drop under the cursor the moment it lifts.
       this.drag.grab = { y: event.clientY - rect.top + CLONE_PAD_Y };
       this.drag.lockX = rect.left;
-      this.drag.firstLineText = lines[0].textContent;
     }
     return wrap;
   }
@@ -738,37 +845,24 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   }
 
   // Let the lifted row settle into the hole instead of vanishing under the cursor: the real row is
-  // already visible, so the copy lands on top of it and fades. Measured after the commit, because a
-  // blank separator can move the row by a line.
-  settleClone(clone, drag) {
+  // already visible, so the copy lands on top of it and fades.
+  settleClone(clone, landing) {
     // Never lifted (a plain press on the grip, or a click): nothing to animate
     if (clone.style.display === 'none') {
       clone.remove();
       return;
     }
-    const from = clone.getBoundingClientRect();
-    // Compare text-to-text: the copy's border box starts CLONE_PAD_Y above its first line, so using
-    // from.top here would bias every distance by the padding and could pick the wrong row.
-    const fromTextTop = from.top + CLONE_PAD_Y;
-    let best = null;
-    for (const el of this.view.contentDOM.querySelectorAll('.cm-line')) {
-      if (!drag.firstLineText || !el.textContent.startsWith(drag.firstLineText)) continue;
-      const rect = el.getBoundingClientRect();
-      const distance = Math.abs(rect.top - fromTextTop);
-      if (!best || distance < best.distance) best = { rect, distance };
-    }
     const fade = () => clone.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140 })
       .finished.then(() => clone.remove(), () => clone.remove());
-    if (!best) {
+    if (!landing) {
       fade();
       setTimeout(() => clone.remove(), 200);
       return;
     }
-    // The copy is a fixed layer on the editor element, so both ends of the settle are viewport
-    // coordinates. `top` is offset by the copy's own padding: landing its border box on the row's
-    // top would put its text CLONE_PAD_Y below the row's text, so the last frame snapped down and
-    // read as a shake before the fade.
-    const landed = `translate3d(${Math.round(best.rect.left)}px, ${Math.round(best.rect.top - CLONE_PAD_Y)}px, 0)`;
+    // The copy is a fixed layer, so both ends of the settle are viewport coordinates. `top` is offset
+    // by the copy's own padding: landing its border box on the row's top would put its text
+    // CLONE_PAD_Y below the row's text, so the last frame snapped down and read as a shake.
+    const landed = `translate3d(${Math.round(landing.left)}px, ${Math.round(landing.top - CLONE_PAD_Y)}px, 0)`;
     clone.animate(
       [
         { transform: clone.style.transform, opacity: 1, offset: 0 },
@@ -779,157 +873,6 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     ).finished.then(() => clone.remove(), () => clone.remove());
     // The promise above is the normal path; this is a guarantee the copy never outlives the drop
     setTimeout(() => clone.remove(), SLIDE_MS + 80);
-  }
-
-  // Live reorder: the text moves now (no history), so the rows make room exactly like a sortable
-  // list. The text is the snapshot plus this one place, so the blank separators are already in the
-  // preview and nothing piles up: a hover that leads nowhere builds the same text and is skipped.
-  applyLiveMove(drag, placeId) {
-    const { origin } = drag;
-    const place = origin?.places[placeId];
-    if (!place) return false;
-    const plan = buildPlacement(origin, place);
-    if (!plan) return false;
-    const change = minimalChange(this.view.state.doc.toString(), plan.text);
-    if (!change) return false;
-
-    const lifted = drag.block;
-    const height = drag.mode === 'row' ? blockPixelHeight(this.view, lifted) : 0;
-    drag.plan = plan;
-    drag.block = plan.block;
-    this.view.dispatch({
-      changes: change,
-      selection: { anchor: plan.anchor },
-      annotations: [taskDragInternal.of(true), taskDragPreview.of(true), Transaction.addToHistory.of(false)],
-      effects: setTaskDrag.of(plan.block),
-    });
-    if (drag.mode === 'row') this.slideRows(drag, lifted, height);
-    return true;
-  }
-
-  // The rows that sat between the old and the new place slide there, so the document reads as rows
-  // making room instead of jumping. A whole-line move shifts them by exactly the lifted block's
-  // height, so this needs no layout read after the change (the height map is stale by then).
-  slideRows(drag, lifted, height) {
-    const { view } = this;
-    const { doc } = view.state;
-
-    // Rows still on their way keep that animation, so a row crossed again continues from where it
-    // looks instead of restarting (that restart is what made the list bounce on quick crossings).
-    // Matched by text: CodeMirror may hand the same content a fresh line element.
-    const moving = new Map();
-    for (const slide of drag.slides) {
-      const running = slide.animation.playState === 'running' || slide.animation.playState === 'pending';
-      const progress = running ? slide.animation.effect.getComputedTiming().progress : null;
-      if (progress === null) {
-        slide.animation.cancel();
-        continue;
-      }
-      // CodeMirror may have given this content a fresh element: the pixel offset still belongs to
-      // the row's text, but the old element must not keep the transform
-      const still = slide.el.isConnected
-        && doc.lineAt(view.posAtDOM(slide.el, 0)).text === slide.text;
-      if (!still) slide.animation.cancel();
-      const leftover = { slide, remaining: slide.start * (1 - progress), keep: still };
-      const list = moving.get(slide.text);
-      if (list) list.push(leftover);
-      else moving.set(slide.text, [leftover]);
-    }
-    drag.slides = [];
-
-    const count = lifted.endLine - lifted.startLine + 1;
-    const from = lifted.startLine;
-    const to = drag.block.startLine;
-    // Rows the block jumped over: their old numbers, and which way they move
-    const downward = to > from;
-    const first = downward ? lifted.endLine + 1 : to;
-    const last = downward ? to + count - 1 : from - 1;
-
-    // Nothing to slide this time: the rows already on their way simply carry on
-    if (to === from || last < first) {
-      for (const list of moving.values()) {
-        for (const { slide, keep } of list) if (keep) drag.slides.push(slide);
-      }
-      return;
-    }
-    const shift = downward ? -count : count;
-    // Rows move up when the block moves down, and the other way round: start each one where it was
-    const dy = downward ? height : -height;
-
-    const vpFirst = doc.lineAt(view.viewport.from).number;
-    const vpLast = doc.lineAt(view.viewport.to).number;
-    for (let old = first; old <= last; old++) {
-      const number = old + shift;
-      if (number < vpFirst || number > vpLast) continue;
-      const line = doc.line(number);
-      const { node } = view.domAtPos(line.from, 1);
-      const anchor = node.nodeType === 3 ? node.parentElement : node;
-      const el = anchor?.closest?.('.cm-line');
-      if (!el) continue;
-
-      let start = dy;
-      const list = moving.get(line.text);
-      const previous = list && list.shift();
-      if (previous) {
-        start += previous.remaining;
-        previous.slide.animation.cancel();
-      }
-      drag.slides.push({
-        el,
-        text: line.text,
-        start,
-        animation: el.animate(
-          [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0)' }],
-          { duration: SLIDE_MS, easing: SLIDE_EASE },
-        ),
-      });
-    }
-    // Rows outside this crossing's range are not moving in the document, so their own slide stands
-    for (const list of moving.values()) {
-      for (const { slide, keep } of list) if (keep) drag.slides.push(slide);
-    }
-  }
-
-  // One undo step for the whole drag. The preview never enters history: the pre-drag text goes back
-  // as an ordinary edit, so the note and the copy the app keeps never disagree, and then the drop
-  // is written as the whole text in one history step. A small diff against the pre-drag text cannot
-  // be used here: if the app's copy lands between the rewind and the write, that diff is spliced
-  // into the wrong text and the drop ends up as a leftover preview.
-  //
-  // The text on screen is already the drop: every preview was the snapshot with the block at one
-  // place, separators included, so there is nothing to add here.
-  commitReorder(drag) {
-    const view = this.view;
-    if (view.destroyed) return;
-    const origin = drag.origin;
-    if (!origin) return;
-    const finalText = view.state.doc.toString();
-
-    // Nothing moved: the preview ended where it started, so only the caret needs putting back
-    if (finalText === origin.text) {
-      view.dispatch({ selection: origin.state.selection });
-      return;
-    }
-
-    // The caret belongs on the moved task, at the end of its marker
-    const line = view.state.doc.lineAt(Math.min(drag.block.from, view.state.doc.length));
-    const info = taskLineInfo(line.text);
-    const anchor = info ? line.from + Math.min(info.prefixEnd, line.text.length) : line.from;
-
-    const rewind = minimalChange(finalText, origin.text);
-    if (rewind) {
-      view.dispatch({
-        changes: rewind,
-        annotations: [taskDragInternal.of(true), Transaction.addToHistory.of(false)],
-      });
-    }
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: finalText },
-      selection: { anchor: Math.min(anchor, finalText.length) },
-      annotations: [taskDragInternal.of(true), isolateHistory.of('full')],
-      userEvent: 'move.drop',
-      scrollIntoView: true,
-    });
   }
 
   positionDropLine(gap) {
@@ -1016,13 +959,16 @@ const paintedBackground = (el) => {
   return '#ffffff';
 };
 
-// Top of a rendered row in screen coordinates, from its layout position. Transforms are ignored,
-// which matters because the rows are sliding while the gaps are measured; a rect would include the
-// slide and move every gap under the pointer.
-const rowTop = (el) => {
-  const parent = el.offsetParent || el.parentElement;
-  if (!parent) return el.getBoundingClientRect().top;
-  return parent.getBoundingClientRect().top + parent.clientTop + el.offsetTop - parent.scrollTop;
+// Top of a rendered row in screen coordinates, from its painted position. A row that is mid-slide
+// carries a transform, so that is taken back off: the gap it is sliding towards must be measured
+// from the layout, or it would keep moving under a still cursor. `offsetTop` cannot be used here:
+// the editor scrolls in its outer column, not in `.cm-scroller`, and CodeMirror's virtual gaps make
+// the offset differ from the painted top by a large amount on a long note.
+const rowTop = (el, rect = el.getBoundingClientRect()) => {
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return rect.top;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return rect.top - (Number.isFinite(matrix.m42) ? matrix.m42 : 0);
 };
 
 // Screen y of the gap before `gap.pos` (or after the last line, for the document end), read from
@@ -1036,21 +982,13 @@ const gapScreenY = (view, gap) => {
   const anchor = node.nodeType === 3 ? node.parentElement : node;
   const el = anchor?.closest?.('.cm-line');
   if (!el) return null;
-  return atEnd ? rowTop(el) + el.offsetHeight : rowTop(el);
+  const rect = el.getBoundingClientRect();
+  const top = rowTop(el, rect);
+  // Same painted unit as the row hit boxes: `offsetHeight` is rounded up on this display scale
+  return atEnd ? top + rect.height : top;
 };
 
 // ─── Sliding rows ────────────────────────────────────────────────────────────
-
-// Pixel height of the rows being lifted, taken from the rendered rows before the change. A
-// whole-line move shifts every row in between by exactly this much.
-const blockPixelHeight = (view, block) => {
-  const { doc } = view.state;
-  let height = 0;
-  for (let number = block.startLine; number <= block.endLine; number++) {
-    height += view.lineBlockAt(doc.line(number).from).height;
-  }
-  return height;
-};
 
 // The rendered row for a line number, if CodeMirror currently has it on screen.
 const lineRow = (view, number) => {
@@ -1221,11 +1159,12 @@ function noteRows(state) {
   }
   const rowAtLine = new Map(rows.map((row) => [row.number, row]));
 
-  // Every place a block can be inserted: before a top-level block, between the items of any list (at
-  // any depth, so nested tasks stay in their nested list), and the document end. Nothing lands
-  // inside a paragraph. Each place carries the indent of the line it sits on; a task only fills
-  // places at its own indent (see `gapAllowed`). A blank line is not a place: it is the separator
-  // that ends the block above it, so the block above keeps it.
+  // Every place a block can be inserted: before a top-level block (a list included, before its
+  // first item), between the items of any list (at any depth, so nested tasks stay in their nested
+  // list), and the document end. Nothing lands inside a paragraph or between two items of the same
+  // list — a list is one group. Each place carries the indent of the line it sits on; a task only
+  // fills places at its own indent (see `gapAllowed`). A blank line is not a place: it is the
+  // separator that ends the block above it, so the block above keeps it.
   const places = [];
   const seen = new Map();
   const addPlace = (pos, indent = lineIndent(doc, pos), end = false) => {
@@ -1275,8 +1214,9 @@ function noteRows(state) {
 
   const tree = syntaxTree(state);
   for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-    if (node.name === 'BulletList' || node.name === 'OrderedList') readList(node);
-    else addPlace(node.from, 0);
+    const isList = node.name === 'BulletList' || node.name === 'OrderedList';
+    if (isList) readList(node);
+    addPlace(node.from, isList ? lineIndent(doc, node.from) : 0);
   }
   // A document that starts with blank lines has no node at the very start
   addPlace(0, 0);
@@ -1481,6 +1421,7 @@ const buildPlacement = (origin, place) => {
     text: lines.join('\n'),
     lines,
     at,
+    lineMap,
     block: { startLine: blockIndex + 1, endLine: blockIndex + count, from, to },
     anchor: from + Math.min(info ? info.prefixEnd : 0, lines[blockIndex].length),
     indexOf: (p) => (p.end ? lines.length : lineMap[p.line - 1]),
@@ -1902,6 +1843,12 @@ const taskTheme = EditorView.theme({
   // opacity (not visibility) keeps the row in the accessibility tree and still measures normally.
   '&.cm-task-lifting .cm-task-drag-source': { opacity: '0' },
   '&.cm-task-lifting .cm-task-grip': { opacity: '0.75' },
+  // The preview moves the rows with transforms only (the note's text is untouched), so a change of
+  // target slides them there. Removed before a drop, so the real change is instant and lands on rows
+  // that are already at their new places.
+  '&.cm-task-previewing .cm-line': {
+    transition: `transform ${SLIDE_MS}ms ${SLIDE_EASE}`,
+  },
 });
 
 // ─── Extension ───────────────────────────────────────────────────────────────

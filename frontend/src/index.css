@@ -248,6 +248,21 @@
   background-color: rgba(0, 0, 0, calc(0.25 * var(--scroll-thumb-alpha)));
 }
 
+/* CodeMirror's own scroller (the theme sets `overflow-y: visible` beside `overflow-x: hidden`, which
+   CSS turns into `auto`): it can scroll, so it draws a native 15px bar whenever its content is a
+   little taller than its box. A row-drag preview does exactly that by pushing rows past the bottom,
+   and since this bar has no reserved gutter it takes 15px out of the text and every line re-wraps
+   mid-drag. The box is never scrolled — the outer column scrolls — so the bar is only ever noise.
+   Hidden rather than clipped with `overflow: hidden`, which would cut the rows a preview pushes
+   down. */
+.cm-scroller {
+  scrollbar-width: none;
+}
+
+.cm-scroller::-webkit-scrollbar {
+  display: none;
+}
+
 /* The agent's dark panels: the same slim scrollbar, light on dark */
 .agent-scrollbar {
   overflow-y: auto;

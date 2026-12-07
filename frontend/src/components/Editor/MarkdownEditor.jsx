@@ -5,7 +5,7 @@ import { historyField, redo, redoDepth, undo, undoDepth } from '@codemirror/comm
 import { keymap, EditorView } from '@codemirror/view';
 import { Compartment } from '@codemirror/state';
 import { quillTheme, quillMarkdownHighlight, hideMarkdownSyntax, lineWrap } from '../../utils/markdownEditor';
-import { markdownTaskList, insertTask, taskDragPreview } from '../../utils/markdownTaskList';
+import { markdownTaskList, insertTask } from '../../utils/markdownTaskList';
 import { editorRegistry } from '../../utils/editorRegistry';
 
 // Everything in the editor that needs CodeMirror (~600 kB), kept in its own chunk so the rest of the
@@ -238,17 +238,13 @@ const LiveMarkdownEditor = ({ noteId, value, onChange, viewRef, autoFocus, keepO
     onPasteTextRef.current = onPasteText;
   }, [onPasteText]);
 
-  // The task drag reorders the text live while the pointer moves, and only writes the result once,
-  // on drop. Those preview transactions are not an edit of the note: reporting them would hand the
-  // app a copy that is a move old, and this controlled editor writes that copy back over the drag
-  // as a whole-document change (ending it mid-move). The drop and the rewind are not tagged, so the
-  // app still gets the text it should see.
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+  // The task drag draws its preview with transforms and writes one ordinary change on drop, so every
+  // report from here is a real edit of the note.
   const reportChange = useCallback((text, viewUpdate) => {
-    if (viewUpdate?.transactions.some((tr) => tr.annotation(taskDragPreview))) return;
     onChangeRef.current?.(text, viewUpdate);
   }, []);
 

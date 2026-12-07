@@ -50,6 +50,8 @@ export const quillTheme = EditorView.theme({
 
   // Scrollable panel — no height, no overflow override; the outer wrapper
   // div (`overflow-y-auto overflow-x-hidden`) scrolls, so cm-scroller just shows all content.
+  // `visible` beside `hidden` is illegal, so this computes to `auto` and can draw its own bar;
+  // index.css hides that bar, because it re-wrapped every line mid-drag.
   '.cm-scroller': {
     fontFamily: "'Lora', Georgia, serif",
     overflowY: 'visible',
