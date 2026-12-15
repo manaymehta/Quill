@@ -180,7 +180,6 @@ const buildTaskDecorations = (view) => {
 // make the next row only reachable from its very top edge.
 const GAP_HYSTERESIS_PX = 3;
 
-// Row slide: long enough to read as movement, short enough to keep up with the pointer
 const SLIDE_MS = 220;
 const SLIDE_EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
 
@@ -301,7 +300,8 @@ const taskListPlugin = ViewPlugin.fromClass(class {
       prevCursor: document.body.style.cursor,
       prevUserSelect: document.body.style.userSelect,
     };
-    // B has no floating copy at all: the dimmed row and the rows making room are the feedback
+    // Only 'row' carries a copy of the row under the pointer; 'line' and 'reorder' show the dimmed
+    // source row instead, plus their own drop mark
     if (mode === 'row') this.drag.ghost = this.buildRowClone(block, event);
 
     document.body.style.cursor = 'grabbing';
@@ -529,8 +529,8 @@ const taskListPlugin = ViewPlugin.fromClass(class {
   //
   // The blank separator the move adds (between a task and the prose after it) is counted as zero
   // here, deliberately: reserving it showed an empty line under the task while the copy was still
-  // floating, which reads as a blank line already in the note. The cost is that the rows below sit
-  // one line high during the hover and drop into place when the line is written.
+  // floating, which reads as a blank line already in the note. The cost is the rows below sitting
+  // one line high until the drop writes it.
   previewOffsets(drag, plan) {
     const { origin } = drag;
     const { lineMap } = plan;
@@ -698,17 +698,15 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     return null;
   }
 
-  // The place under the pointer: the nearest place on the side of the block the pointer is on —
-  // below it when dragging down, above it when dragging up. Distance is measured from the pointer
-  // itself, not from the edge of the printed row it happens to be on: a row-anchored measurement
-  // asked "above or below this line?" once per printed line, so a paragraph or a plain list, which
-  // have no places of their own inside, flipped between the place before and the place after on
-  // every line — the rows below lifted, dropped and lifted again on one steady downward drag.
-  // Distance from the pointer changes only at the middle of the space between two places, so a
-  // downward drag can move the hole forward but never back.
+  // The place under the pointer: the nearest place on the pointer's side of the block (below when
+  // dragging down, above when dragging up). Distance is measured from the pointer, not from the
+  // printed row it happens to be on: a row-anchored check ran once per printed line, so a paragraph
+  // or plain list — no places of their own inside — flipped between the place before and the place
+  // after on every line, and the rows below lifted, dropped and lifted again on one downward drag.
+  // From the pointer the distance changes only halfway between two places, so the hole moves
+  // forward and never back.
   //
-  // The dragged block itself is not a target: while the pointer is on its lines nothing is shown,
-  // which is what makes a press alone change nothing.
+  // The block's own lines are not a target: nothing is shown there, so a press alone changes nothing.
   placeTarget(clientY) {
     const drag = this.drag;
     const { view } = this;
@@ -716,13 +714,11 @@ const taskListPlugin = ViewPlugin.fromClass(class {
     // the text keeps the hole at the nearest end instead of freezing the list while the copy floats
     // over the rest of the page.
     //
-    // Half a pixel in from the top edge, not exactly on it: a pointer held over the title/tags above
-    // the text clamps to this point, and `rowAtY` tests `y >= row top`. Once the preview has moved
-    // the first row down, taking that offset back off lands its top a rounding hair *below* the
-    // edge (0.00001px), so the test missed the row, the choice fell through to the painted
-    // coordinates in `posAtCoords`, and those are the preview's own output: the answer flipped on
-    // every pointer event and the first row bounced at pointer speed. Half a pixel can never be
-    // outside the row, so the fall-back is not reached from the edge.
+    // Half a pixel in from the top edge, not exactly on it: a pointer held above the text clamps to
+    // this point, and `rowAtY` tests `y >= row top`. With the preview applied the first row's top
+    // lands a rounding hair below the edge (0.00001px), the test misses it, and the painted-
+    // coordinates fall-back below — which reads the preview's own output — then flips the answer on
+    // every pointer event, so the first row bounced at pointer speed.
     const content = view.contentDOM.getBoundingClientRect();
     const pointerY = Math.min(Math.max(clientY, content.top + 0.5), content.bottom - 1) - content.top;
 
@@ -737,7 +733,9 @@ const taskListPlugin = ViewPlugin.fromClass(class {
 
     let targetY = pointerY;
     if (!row) {
-      // Pointer outside the painted page: fall back to CodeMirror's mapping
+      // Last resort: this reads the painted geometry, which while a preview is applied is the
+      // preview's own output — an answer from here feeds the choice that produced it. `rowAtY`
+      // covers the whole text, so only a pointer off the painted page gets here.
       const at = view.posAtCoords({ x: content.left + Math.min(12, content.width / 2), y: clientY });
       if (at === null) return null;
       const coords = view.coordsAtPos(at, 1) || view.coordsAtPos(at, -1);
@@ -1254,7 +1252,6 @@ const minimalChange = (prev, next) => {
   return { from: start, to: endPrev, insert: next.slice(start, endNext) };
 };
 
-// The text lines of a document, as an array
 const docLines = (doc) => {
   const lines = [];
   for (let number = 1; number <= doc.lines; number++) lines.push(doc.line(number).text);
@@ -1446,7 +1443,7 @@ const moveTaskBlock = (view, block, gap) => {
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
-// Leading whitespace of any line, task or not.
+// Characters, not columns like `lineIndent`: the nested-line walks below count characters
 const indentWidth = (text) => /^[ \t]*/.exec(text)[0].length;
 
 // Last line of the item's own sub-tree: its nested tasks and their continuation lines. A blank
@@ -1743,10 +1740,8 @@ const taskTheme = EditorView.theme({
   '.cm-task-widget': {
     display: 'inline-flex',
     alignItems: 'center',
-    // 3px, not 5: the handle used to hang 2px out of the scroller on a negative margin and its left
-    // dot column was clipped by `overflow: hidden`. Moving that 2px into the gap keeps grip + gap at
-    // exactly 13px, so the checkbox and the words stay where they were while the handle sits fully
-    // inside the content box.
+    // 3px, not 5: the handle cannot hang left of the scroller (`overflow: hidden` clips it), so its
+    // 2px lives in this gap. Grip + gap stay 13px, so the checkbox and the words do not move.
     gap: '3px',
     marginRight: '6px',
     verticalAlign: 'middle',
@@ -1763,8 +1758,7 @@ const taskTheme = EditorView.theme({
     width: '10px',
     height: '15px',
     flex: '0 0 auto',
-    // No negative margin: the scroller is `overflow: hidden` and starts at the content edge, so
-    // anything hanging left of it gets cut. The 2px it used to steal lives in the widget gap instead.
+    // No negative margin: anything left of the scroller's edge is clipped (see the widget gap)
     marginLeft: '0',
     borderRadius: '3px',
     cursor: 'grab',
@@ -1806,11 +1800,8 @@ const taskTheme = EditorView.theme({
     transition: 'background-color 120ms ease, border-color 120ms ease',
   },
   '.cm-task-check:hover': { borderColor: '#e85d56' },
-  // Checked used to fill with the full accent (#e85d56). A solid disc of the most saturated colour
-  // on the page is ~3× the ink of the unchecked hairline, so finished rows outshouted the rows still
-  // to do — backwards. Same hue at ~50% strength (#eda39c) keeps the box unmistakably ticked while
-  // sitting quieter than the text beside it; the white tick stays heavy (2.8) because contrast on a
-  // softer fill is lower, and the strike already carries the "done" reading.
+  // Same hue as the accent at ~50% strength, not the full one: a solid disc of the most saturated
+  // colour on the page outshouted the rows still to do. The tick stays heavy (2.8) for contrast.
   '.cm-task-check.is-checked': {
     backgroundColor: '#eda39c',
     borderColor: '#eda39c',
@@ -1819,12 +1810,8 @@ const taskTheme = EditorView.theme({
     backgroundPosition: 'center',
     backgroundSize: '86%',
   },
-  // A finished line has to read as finished at a glance: the old #9c9892 with a 65% strike was
-  // barely a shade off the cream, so it looked like a rendering artefact rather than a cross-out.
-  // Now that the checked box is the softer #eda39c, the text steps back with it: #78716c (the 4.5:1
-  // stone-500) still sat at body weight, so the line reads as "done" rather than "still reading".
-  // #8a847b lands ~3.3:1 on the cream — deliberately under the body-text bar, since the strike is
-  // the primary signal and this is de-emphasised text, not content you have to read.
+  // Under the body-contrast bar on purpose: the strike is the signal here, not the words. At the
+  // body grey (#78716c) a finished line still read as something to be read.
   '.cm-line.cm-task-done': {
     // `.cm-line` (0,2,0 once the theme prefixes it) was beating a bare `.cm-task-done` (0,1,0), so
     // the grey never actually applied — only the faint strike did. Two classes on the line fixes it.
