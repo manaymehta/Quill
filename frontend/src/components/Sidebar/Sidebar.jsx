@@ -80,7 +80,7 @@ const Sidebar = forwardRef((props, ref) => {
         {menuItems.map((item, index) => (
           <li key={index}>
             <button
-              className={`cursor-pointer w-full flex items-center h-14 rounded-4xl transition-colors duration-200 ease-in-out overflow-hidden text-left ${
+              className={`cursor-pointer w-full flex items-center h-14 rounded-4xl transition-colors duration-200 ease-in-out hover:duration-0 overflow-hidden text-left ${
                 (item.path === '/dashboard'
                   ? location.pathname === '/dashboard' && !location.search.includes('view=folders')
                   : location.pathname === item.path)
@@ -122,7 +122,7 @@ const Sidebar = forwardRef((props, ref) => {
         <li>
           <div className="flex flex-col">
             <div
-              className={`cursor-pointer w-full flex items-center h-14 rounded-4xl transition-colors duration-200 ease-in-out overflow-hidden text-left ${isFoldersActive ? 'bg-[#4c2f2e]' : 'hover:bg-[#313337]'}`}
+              className={`cursor-pointer w-full flex items-center h-14 rounded-4xl transition-colors duration-200 ease-in-out hover:duration-0 overflow-hidden text-left ${isFoldersActive ? 'bg-[#4c2f2e]' : 'hover:bg-[#313337]'}`}
               onClick={() => {
                 const targetPath = '/dashboard?view=folders';
                 if (location.pathname === '/dashboard' && location.search.includes('view=folders')) {

@@ -30,13 +30,8 @@ const proseContentAttributes = EditorView.contentAttributes.of({
   writingsuggestions: 'true',
 });
 
-// Phones: dual-layer keyboard management.
-// - Layer 1 (virtualkeyboardpolicy): 'manual' on selection avoids popups/scrolling; 'auto' on tap binds Gboard.
-// - Layer 2 (inputmode): 'none' suppresses keyboard on selection; 'text' enables typing.
-// Thresholds (500ms / 25px) accommodate natural thumb contact squish without dropping taps.
-const TAP_MAX_MS = 500;
-const TAP_MAX_MOVE_PX = 25;
-const showKeyboard = () => navigator.virtualKeyboard?.show();
+// Phones: keep keyboard suppressed on touch-and-hold text selection ('none'), and enable it
+// cleanly on tap ('text') via click — same mechanism on both HTTP and HTTPS.
 
 // Detect open keyboard via VirtualKeyboard API (HTTPS) or visualViewport shrinkage (HTTP fallback)
 const isKeyboardOpen = () => {
@@ -86,112 +81,115 @@ const setupMobileHandlers = (view, onPasteTextRef) => {
   };
   dom.addEventListener('beforeinput', handleBeforeInput);
 
-  // Toggle typing ('text'/'auto') vs selection-suppression ('none'/'manual').
+  // Toggle typing ('text') vs selection-suppression ('none').
   // Attribute equality guards prevent redundant DOM writes and recalculations on touch.
   const setArmedState = (typing) => {
-    if (typing) {
-      if (dom.getAttribute('inputmode') !== 'text') {
-        dom.setAttribute('inputmode', 'text');
-      }
-      if (navigator.virtualKeyboard && dom.getAttribute('virtualkeyboardpolicy') !== 'auto') {
-        dom.setAttribute('virtualkeyboardpolicy', 'auto');
-      }
-    } else {
-      if (dom.getAttribute('inputmode') !== 'none') {
-        dom.setAttribute('inputmode', 'none');
-      }
-      if (navigator.virtualKeyboard && dom.getAttribute('virtualkeyboardpolicy') !== 'manual') {
-        dom.setAttribute('virtualkeyboardpolicy', 'manual');
-      }
+    const next = typing ? 'text' : 'none';
+    if (dom.getAttribute('inputmode') !== next) {
+      dom.setAttribute('inputmode', next);
     }
   };
 
   // Initial state while the keyboard is closed: suppress keyboard on touch-and-hold selection
   setArmedState(false);
 
-  // On HTTP, Android ignores view.focus() if already focused; the momentary blur/focus cycle
-  // forces Android to recognize inputmode='text' and open the soft keyboard.
+  // Android ignores view.focus() when the element is already focused in inputmode='none';
+  // a momentary blur/focus cycle forces Android to recognize inputmode='text' and open the IME.
   let isInternalRefocus = false;
   const focusEditorForTyping = () => {
+    const wasText = dom.getAttribute('inputmode') === 'text';
+    const wasActive = document.activeElement === dom;
+    const kbOpen = isKeyboardOpen();
     setArmedState(true);
-    if (navigator.virtualKeyboard) {
-      view.focus();
-      showKeyboard();
-    } else {
-      if (document.activeElement === dom) {
+    if (wasActive) {
+      // Skip blur/focus when already typing with the keyboard open so moving the caret doesn't flicker
+      if (!wasText || !kbOpen) {
         isInternalRefocus = true;
         dom.blur();
         view.focus();
         isInternalRefocus = false;
-      } else {
-        view.focus();
       }
+    } else {
+      view.focus();
     }
   };
   // Expose focus pipeline on view so parent containers (e.g. AddEditNotes empty-space click) reuse it
   view.focusForTyping = focusEditorForTyping;
 
-  let down = null;
+  let lastTouchDown = false;
   const onPointerDown = (e) => {
     if (e.pointerType !== 'touch') {
-      down = null;
+      lastTouchDown = false;
       return;
     }
-    down = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+    lastTouchDown = true;
 
     // Disarm on touch down if keyboard is closed so hold-to-select doesn't pop keyboard
     if (!isKeyboardOpen() && dom.getAttribute('inputmode') !== 'none') {
       setArmedState(false);
     }
   };
-  const onPointerCancel = () => { down = null; };
-  const onPointerUp = (e) => {
-    if (!down || e.pointerType !== 'touch') return;
-    const isTap = e.timeStamp - down.at < TAP_MAX_MS && Math.hypot(e.clientX - down.x, e.clientY - down.y) < TAP_MAX_MOVE_PX;
-    down = null;
-    if (!isTap) return;
-    // Next tick lets browser place the cursor; keep closed if tap resulted in text selection
-    setTimeout(() => {
-      if (view.state.selection.main.empty) {
-        focusEditorForTyping();
-      }
-    }, 0);
-  };
+  // Rely on click (instead of pointerup + setTimeout) so drags, scrolls, long-press selections,
+  // and checkbox stopPropagation are already filtered out and user activation stays synchronous.
+  const onClick = (e) => {
+    const isTouch = e.pointerType === 'touch' || (!e.pointerType && lastTouchDown);
+    lastTouchDown = false;
+    if (!isTouch) return;
 
+    const domSel = document.getSelection();
+    if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
+      return;
+    }
+
+    if (isKeyboardOpen() && dom.getAttribute('inputmode') === 'text' && document.activeElement === dom) {
+      return;
+    }
+
+    // Flush the browser's tapped caret into CodeMirror before blur/focus so view.focus()
+    // doesn't snap the cursor back to the pre-tap selection.
+    if (domSel?.focusNode && dom.contains(domSel.focusNode)) {
+      try {
+        const pos = view.posAtDOM(domSel.focusNode, domSel.focusOffset);
+        const cur = view.state.selection.main;
+        if (!cur.empty || cur.head !== pos) {
+          view.dispatch({
+            selection: { anchor: pos },
+            userEvent: 'select.pointer',
+          });
+        }
+      } catch {
+        // fallback to CodeMirror's current selection
+      }
+    }
+
+    focusEditorForTyping();
+  };
   const onBlur = () => {
     if (isInternalRefocus) return;
     setArmedState(false);
   };
 
   // Android back button dismisses keyboard without firing blur; catch dismissal to disarm
-  const onGeometryChange = () => {
-    if (!isKeyboardOpen()) {
-      setArmedState(false);
-    }
-  };
-
-  const onVisualViewportResize = () => {
+  const disarmIfKeyboardClosed = () => {
     if (!isKeyboardOpen()) {
       setArmedState(false);
     }
   };
 
   dom.addEventListener('pointerdown', onPointerDown);
-  dom.addEventListener('pointercancel', onPointerCancel);
-  dom.addEventListener('pointerup', onPointerUp);
+  dom.addEventListener('click', onClick);
   dom.addEventListener('blur', onBlur);
-  navigator.virtualKeyboard?.addEventListener('geometrychange', onGeometryChange);
-  window.visualViewport?.addEventListener('resize', onVisualViewportResize);
+  navigator.virtualKeyboard?.addEventListener('geometrychange', disarmIfKeyboardClosed);
+  window.visualViewport?.addEventListener('resize', disarmIfKeyboardClosed);
 
   return () => {
     delete view.focusForTyping;
     dom.removeEventListener('beforeinput', handleBeforeInput);
     dom.removeEventListener('pointerdown', onPointerDown);
-    dom.removeEventListener('pointercancel', onPointerCancel);
-    dom.removeEventListener('pointerup', onPointerUp);
+    dom.removeEventListener('click', onClick);
     dom.removeEventListener('blur', onBlur);
-    navigator.virtualKeyboard?.removeEventListener('geometrychange', onGeometryChange);
-    window.visualViewport?.removeEventListener('resize', onVisualViewportResize);
+    navigator.virtualKeyboard?.removeEventListener('geometrychange', disarmIfKeyboardClosed);
+    window.visualViewport?.removeEventListener('resize', disarmIfKeyboardClosed);
   };
 };
 

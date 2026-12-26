@@ -98,7 +98,7 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
                 custom={up}
                 variants={shutterItemVariants}
                 onClick={(e) => { e.stopPropagation(); setContextMenu(null); setIsEditing(true); }}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-white/[0.09] hover:text-white text-stone-300"
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-white/[0.09] hover:text-white text-stone-300"
             >
                 <span>Rename</span>
                 <MdEdit size={13} className="shrink-0" />
@@ -107,7 +107,7 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
                 custom={up}
                 variants={shutterItemVariants}
                 onClick={(e) => { e.stopPropagation(); setContextMenu(null); setShowColorPicker(true); }}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-white/[0.09] hover:text-white text-stone-300"
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-white/[0.09] hover:text-white text-stone-300"
             >
                 <span>Color</span>
                 <MdPalette size={13} className="shrink-0" />
@@ -115,8 +115,15 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
             <motion.button
                 custom={up}
                 variants={shutterItemVariants}
-                onClick={(e) => { e.stopPropagation(); setContextMenu(null); openFolderDeleteModal(folder); }}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-[#e85d56]/15 hover:text-[#e85d56] text-[#e85d56]"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    setContextMenu(null);
+                    // The delete dialog covers the screen, so drop the menu in this same render
+                    // instead of letting the Framer exit loop compete with the dialog opening.
+                    setClosingMenuCoords(null);
+                    openFolderDeleteModal(folder);
+                }}
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-[#e85d56]/15 hover:text-[#e85d56] text-[#e85d56]"
             >
                 <span>Delete</span>
                 <MdDelete size={13} className="shrink-0" />
@@ -156,7 +163,7 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
                         openMenu({ kind: contextMenuKind(e), x: e.clientX, y: e.clientY });
                     }
                 }}
-                className={`flex items-center justify-between h-10 w-full rounded-lg cursor-pointer transition-colors duration-200 ${isActive ? 'bg-[#4c2f2e] text-[#e85d56]' : 'text-gray-300 hover:bg-[#282a2d]'} select-none [-webkit-touch-callout:none]`}
+                className={`flex items-center justify-between h-10 w-full rounded-lg cursor-pointer transition-colors duration-200 hover:duration-0 ${isActive ? 'bg-[#4c2f2e] text-[#e85d56]' : 'text-gray-300 hover:bg-[#282a2d]'} select-none [-webkit-touch-callout:none]`}
             >
                 <div className="flex items-center justify-between w-full min-w-0 px-2">
                     <div className="flex items-center min-w-0 flex-1">

@@ -46,7 +46,7 @@ const BottomSheet = ({ onClose, heightShare = 0.72, className = '', children }) 
         // outside it (as the sidebar's backdrop does) — at the edge itself it left a smeared strip
         className="fixed -inset-2 z-[110]"
       >
-        <motion.div style={{ opacity: backdropOpacity }} className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
+        <motion.div data-render-blur="" style={{ opacity: backdropOpacity }} className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
       </motion.div>
       <motion.div
         style={{ y, height, touchAction: 'auto' }}

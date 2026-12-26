@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./fonts.css";
 
 @layer base {
   :root {
@@ -216,6 +217,54 @@
   .animate-pop-up {
     animation: none;
   }
+}
+
+/* Warning dialogs (ConfirmModal, FolderDeleteModal, MoveToPicker). Only opacity and transform are
+   animated, as real CSS animations so they run on the compositor and the main thread stays free
+   while they play. Framer's scale ran a JS loop that rewrote the card's transform every frame,
+   forcing style/layout/paint/layerize/commit each frame — over budget at 144 Hz, which read as
+   jitter. Timings/easing match the old Framer transition: 150ms fade, 140ms card pop.
+   data-closing swaps in the reverse keyframes (useModalPresence unmounts at 150ms) and lets
+   clicks pass through during the fade-out. */
+@keyframes modal-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes modal-card-in {
+  from { transform: scale(0.88); }
+  to { transform: scale(1); }
+}
+@keyframes modal-card-out {
+  from { transform: scale(1); }
+  to { transform: scale(0.88); }
+}
+
+.modal-overlay {
+  animation: modal-overlay-in 150ms ease-out both;
+}
+.modal-card {
+  animation: modal-card-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  /* Promoted while it scales: otherwise the text and 50px shadow re-rasterize every frame */
+  will-change: transform;
+}
+.modal-overlay[data-closing='true'] {
+  animation-name: modal-overlay-out;
+  pointer-events: none;
+}
+.modal-overlay[data-closing='true'] .modal-card {
+  animation-name: modal-card-out;
+}
+/* Software rendering (renderMode.js): a full-screen blur would be recomputed on the CPU on every
+   frame of a fade or drag, stalling it. Dialog overlays, the sidebar dimmer and the bottom sheet's
+   backdrop keep their dark fade/opacity and skip only the blur, via data-render-blur. */
+html[data-render-mode='software'] .modal-overlay,
+html[data-render-mode='software'] [data-render-blur] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Elegant Scrollbar for the editor */

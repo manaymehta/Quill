@@ -52,6 +52,13 @@ const shutterItem = {
 };
 
 const RowMenu = ({ anchor, items, onClose }) => {
+  // A menu item that opens a dialog can drop the menu in the same render: the dialog covers the
+  // screen anyway, and skipping AnimatePresence keeps the Framer shutter exit (scaleY/y, written
+  // every frame) off the main thread while the dialog opens. Reopening resets it during the opening
+  // render, the same way useModalPresence applies opening.
+  const [instantClose, setInstantClose] = useState(false);
+  if (anchor && instantClose) setInstantClose(false);
+
   useEffect(() => {
     if (!anchor) return undefined;
     const close = () => onClose();
@@ -68,43 +75,47 @@ const RowMenu = ({ anchor, items, onClose }) => {
     };
   }, [anchor, onClose]);
 
-  return createPortal(
-    <AnimatePresence>
-      {anchor && (
-        <motion.div
-          key="agent-row-menu"
-          initial="closed"
-          animate="open"
-          exit="closed"
-          variants={shutter}
-          style={{
-            position: 'fixed',
-            top: anchor.bottom + 6,
-            left: Math.max(8, Math.min(anchor.right - MENU_W, window.innerWidth - MENU_W - 8)),
-            width: MENU_W,
-            zIndex: 9999,
-            transformOrigin: 'top',
+  const menu = anchor && (
+    <motion.div
+      key="agent-row-menu"
+      initial="closed"
+      animate="open"
+      exit="closed"
+      variants={shutter}
+      style={{
+        position: 'fixed',
+        top: anchor.bottom + 6,
+        left: Math.max(8, Math.min(anchor.right - MENU_W, window.innerWidth - MENU_W - 8)),
+        width: MENU_W,
+        zIndex: 9999,
+        transformOrigin: 'top',
+      }}
+      className="bg-[#2a2a2c] border border-white/10 p-1 rounded-2xl shadow-2xl flex flex-col gap-[5px] select-none"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {items.map((item) => (
+        <motion.button
+          key={item.label}
+          type="button"
+          variants={shutterItem}
+          onClick={() => {
+            if (item.instantClose) setInstantClose(true);
+            onClose();
+            item.onClick();
           }}
-          className="bg-[#2a2a2c] border border-white/10 p-1 rounded-2xl shadow-2xl flex flex-col gap-[5px] select-none"
-          onClick={(e) => e.stopPropagation()}
+          className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full ${
+            item.danger ? 'text-[#e85d56] hover:bg-[#e85d56]/20' : 'text-stone-300 hover:bg-white/[0.15] hover:text-white'
+          }`}
         >
-          {items.map((item) => (
-            <motion.button
-              key={item.label}
-              type="button"
-              variants={shutterItem}
-              onClick={() => { onClose(); item.onClick(); }}
-              className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full ${
-                item.danger ? 'text-[#e85d56] hover:bg-[#e85d56]/20' : 'text-stone-300 hover:bg-white/[0.15] hover:text-white'
-              }`}
-            >
-              <span>{item.label}</span>
-              {item.icon}
-            </motion.button>
-          ))}
-        </motion.div>
-      )}
-    </AnimatePresence>,
+          <span>{item.label}</span>
+          {item.icon}
+        </motion.button>
+      ))}
+    </motion.div>
+  );
+
+  return createPortal(
+    instantClose ? menu : <AnimatePresence>{menu}</AnimatePresence>,
     document.body,
   );
 };
@@ -134,7 +145,7 @@ const ChatRow = ({ chat, isActive, disabled, onOpen, onRename, onTogglePin, onDe
   const menuItems = [
     { label: 'Rename', icon: <MdOutlineEdit size={14} />, onClick: () => { setTitle(chat.title); setIsEditing(true); } },
     { label: chat.pinned ? 'Unpin' : 'Pin', icon: chat.pinned ? <BsPinAngleFill size={13} /> : <BsPinAngle size={13} />, onClick: onTogglePin },
-    ...(disabled && isActive ? [] : [{ label: 'Delete', icon: <MdDeleteOutline size={14} />, onClick: confirmDelete, danger: true }]),
+    ...(disabled && isActive ? [] : [{ label: 'Delete', icon: <MdDeleteOutline size={14} />, onClick: confirmDelete, danger: true, instantClose: true }]),
   ];
 
   return (

@@ -6,6 +6,7 @@ import App from './App.jsx'
 import Modal from 'react-modal';
 import { queryClient } from './utils/queryClient';
 import { installScrollbarVisibility } from './utils/scrollbarVisibility';
+import { installRenderMode } from './utils/renderMode';
 import { useAgentStore } from './store/useAgentStore';
 import { useSearchStore } from './store/useSearchStore';
 import { useTabsStore } from './store/useTabsStore';
@@ -43,6 +44,7 @@ window.addEventListener('vite:preloadError', (event) => {
 
 Modal.setAppElement('#root'); // Set the app element for accessibility
 installScrollbarVisibility(); // scrollbars show only while their area scrolls
+installRenderMode(); // software-rendered browsers skip the dialog backdrop blur (index.css)
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

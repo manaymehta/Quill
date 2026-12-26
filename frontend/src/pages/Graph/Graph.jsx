@@ -920,7 +920,7 @@ const Graph = () => {
                 variants={shutterItemVariants}
                 type="button"
                 onClick={() => handleOpenInEditor(currentMenuNode)}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-white/[0.15] hover:text-white text-stone-300"
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-white/[0.15] hover:text-white text-stone-300"
               >
                 <span>Open Note</span>
                 <MdEdit size={14} className="shrink-0" />
@@ -930,7 +930,7 @@ const Graph = () => {
                 variants={shutterItemVariants}
                 type="button"
                 onClick={() => handleArchiveNote(currentMenuNode)}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-white/[0.15] hover:text-white text-stone-300"
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-white/[0.15] hover:text-white text-stone-300"
               >
                 <span>{currentMenuNode.isArchived ? 'Unarchive' : 'Archive'}</span>
                 {currentMenuNode.isArchived ? (
@@ -944,7 +944,7 @@ const Graph = () => {
                 variants={shutterItemVariants}
                 type="button"
                 onClick={() => handleDeleteNote(currentMenuNode)}
-                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full hover:bg-[#e85d56]/20 hover:text-[#e85d56] text-[#e85d56]"
+                className="flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full hover:bg-[#e85d56]/20 hover:text-[#e85d56] text-[#e85d56]"
               >
                 <span>Trash</span>
                 <MdDelete size={14} className="shrink-0" />

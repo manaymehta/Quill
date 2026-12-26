@@ -19,6 +19,7 @@ import FadeTitle from '../../components/TabDock/FadeTitle';
 import { EDITOR_CARD_STYLE, EDITOR_TOOLBAR_H_PX, EDITOR_TOOLBAR_INSET_PX, EDITOR_TOOLBAR_LABEL_CLASS, EDITOR_TOOLBAR_COUNT_CLASS, EDITOR_TOOLBAR_COMPACT_PX, EDITOR_TOOLBAR_ICON_PX } from '../../components/Editor/editorChrome';
 import { DOCK_METRICS, DOCK_MOBILE_QUERY } from '../../components/TabDock/dockMetrics';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useHorizontalWheel } from '../../hooks/useHorizontalWheel';
 import { BELOW_TABLET_QUERY } from '../../constants/breakpoints';
 import { LiveMarkdownEditor, ReadOnlyMarkdown } from '../../components/Editor/markdownEditorLoader';
 
@@ -370,6 +371,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
   const currentNoteId = noteData?._id;
 
   const tagScrollContainerRef = useRef(null);
+  useHorizontalWheel(tagScrollContainerRef);
   const tagInputRef = useRef(null);
   const [showPinnedAddButton, setShowPinnedAddButton] = useState(false);
 
@@ -401,6 +403,8 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
 
   const [linkPreviews, setLinkPreviews] = useState(noteData?.linkPreviews || []);
   const [isLinkPreviewsOpen, setIsLinkPreviewsOpen] = useState(true);
+  const linkPreviewsScrollRef = useRef(null);
+  useHorizontalWheel(linkPreviewsScrollRef, isLinkPreviewsOpen && linkPreviews.length > 0);
   const userExpandedLinkPreviewsRef = useRef(false);
   const fetchingUrls = useRef(new Set());
   const fetchingPromises = useRef(new Map());
@@ -1299,6 +1303,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
               {isLinkPreviewsOpen && (
                 <div
                   ref={(node) => {
+                    linkPreviewsScrollRef.current = node;
                     if (node && userExpandedLinkPreviewsRef.current) {
                       userExpandedLinkPreviewsRef.current = false;
                       const container = scrollAreaRef.current;
@@ -1320,7 +1325,7 @@ const AddEditNotes = ({ type, noteData, onUpdateTabState, onClose, onSaveSuccess
                       href={preview.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="group/preview relative bg-[#ebe0d3]/60 hover:bg-[#e4d7c8]/80 border border-[#e0d2bf] rounded-lg px-2.5 py-2 flex gap-2.5 items-center w-[210px] sm:w-[235px] shrink-0 min-w-0 cursor-pointer transition-colors"
+                      className="group/preview relative bg-[#ebe0d3]/60 hover:bg-[#e4d7c8]/80 border border-[#e0d2bf] rounded-lg px-2.5 py-2 flex gap-2.5 items-center w-[210px] sm:w-[235px] shrink-0 min-w-0 cursor-pointer transition-colors hover:duration-0"
                     >
                       {preview.image && (
                         <img 

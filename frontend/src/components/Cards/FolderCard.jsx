@@ -199,13 +199,16 @@ const FolderCard = ({
     };
 
     // Unified option menu configurations
+    // `instantClose`: the action opens a dialog that covers the screen, so the menu can vanish at once
+    // instead of playing the Framer exit (which would rewrite its transform every frame while the
+    // dialog opens). Color and Rename stay on screen, so they keep the exit animation.
     const menuItems = isTrash ? [
         { icon: <MdRestore size={13} />, label: "Restore", onClick: () => onRestore && onRestore(folder) },
-        { icon: <MdDeleteForever size={13} />, label: "Delete Forever", onClick: () => onDeletePermanent && onDeletePermanent(folder), danger: true, dividerBefore: true }
+        { icon: <MdDeleteForever size={13} />, label: "Delete Forever", onClick: () => onDeletePermanent && onDeletePermanent(folder), danger: true, dividerBefore: true, instantClose: true }
     ] : [
         { icon: <MdPalette size={13} />, label: "Color", onClick: () => setShowColorPicker(true) },
         { icon: <MdEdit size={13} />, label: "Rename", onClick: () => setIsEditing(true) },
-        { icon: <MdDelete size={13} />, label: "Delete", onClick: () => onDelete(folder), danger: true, dividerBefore: true }
+        { icon: <MdDelete size={13} />, label: "Delete", onClick: () => onDelete(folder), danger: true, dividerBefore: true, instantClose: true }
     ];
 
     // The menu's box and rows, as they always looked; touch screens get it scaled up evenly
@@ -219,9 +222,12 @@ const FolderCard = ({
                     variants={shutterItemVariants}
                     onClick={() => {
                         setActiveDropdownFolderId(null);
+                        // Drop the menu in the same render as its owner, so AnimatePresence never
+                        // starts the Framer exit loop (scaleY/y) while the dialog is opening.
+                        if (item.instantClose) setCoords(null);
                         item.onClick();
                     }}
-                    className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full ${item.danger
+                    className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full ${item.danger
                         ? 'hover:bg-[#e85d56]/20 hover:text-[#e85d56] text-[#e85d56]'
                         : 'hover:bg-white/[0.15] hover:text-white text-stone-300'
                         }`}

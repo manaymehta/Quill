@@ -16,6 +16,7 @@ import DockToast from './DockToast';
 import HoldMenu from './HoldMenu';
 import { useEdgeFade } from './useEdgeFade';
 import { useOutsidePress } from './useOutsidePress';
+import { attachHorizontalWheel } from '../../utils/horizontalWheel';
 
 // Home ↔ editor compaction. All dock sizes are rounded to whole pixels, so how the spring *ends*
 // decides whether it looks clean: an overdamped spring crawls through its last pixels, the final 1px
@@ -120,9 +121,6 @@ const MOMENTUM_SAMPLE_MS    = 80;    // drag window used to measure release velo
 const MOMENTUM_MIN_VELOCITY = 0.1;   // px/ms; slower releases just stop
 const MOMENTUM_FRICTION     = 0.95;  // velocity retained per 16ms frame
 const MOMENTUM_STOP         = 0.02;  // px/ms; below this the glide ends
-const WHEEL_LINE_PX         = 16;    // Firefox line-mode wheel delta → px
-const WHEEL_NOTCH_MIN       = 40;    // |delta| at or above this is a notched mouse wheel (eased)
-const WHEEL_CHAIN_MS        = 250;   // wheel events closer than this chain onto one smooth scroll
 const LONG_PRESS_RELEASE_GUARD_MS = 300; // after lifting from a long press, ignore a stray release click
 
 const TabDock = () => {
@@ -326,6 +324,10 @@ const TabDock = () => {
   }, [progress, settleEpsilon]);
 
   const tabsContainerRef = useRef(null);
+  const wheelScrollRef = useRef(null);
+  const stopWheelScroll = useCallback(() => {
+    wheelScrollRef.current?.stop();
+  }, []);
 
   // Programmatic strip scrolling (bringing the active pill into view, resetting on Home). Our own
   // spring rather than the browser's smooth scroll, so the target can be re-read from the live layout
@@ -338,6 +340,7 @@ const TabDock = () => {
   const animateStripScroll = useCallback((getTarget) => {
     const el = tabsContainerRef.current;
     if (!el) return;
+    stopWheelScroll();
     stopStripScroll();
     const from = el.scrollLeft;
     const clampedTarget = () => Math.min(Math.max(0, el.scrollWidth - el.clientWidth), Math.max(0, getTarget(el, from)));
@@ -358,7 +361,7 @@ const TabDock = () => {
       },
       onComplete: () => { scrollAnimRef.current = null; },
     });
-  }, [stopStripScroll]);
+  }, [stopStripScroll, stopWheelScroll]);
   useEffect(() => stopStripScroll, [stopStripScroll]);
 
   // Post-drag glide: decays velocity each frame until it stops or hits an edge.
@@ -372,6 +375,7 @@ const TabDock = () => {
   const startMomentum = (initialVelocity) => {
     const el = tabsContainerRef.current;
     if (!el) return;
+    stopWheelScroll();
     stopMomentum();
     let velocity = initialVelocity;
     let lastTime = performance.now();
@@ -402,6 +406,7 @@ const TabDock = () => {
   const [isHoldMenuOpen, setIsHoldMenuOpen] = useState(false);
 
   const handleTouchStart = (e) => {
+    stopWheelScroll();
     stopStripScroll(); // a finger on the strip takes over from any programmatic scroll
     // Anywhere on the strip, a pill's ✕ included (it used to be skipped; lifting the finger after the
     // hold doesn't press it, see handleTouchEnd)
@@ -565,10 +570,10 @@ const TabDock = () => {
     // The agent's pill: back to the chat, which shows on the page under any open note
     setActiveTab(tabId === AGENT_PILL_ID ? 'home' : tabId);
   };
-  const handleCloseTab  = (tabId) => {
+  const handleCloseTab  = useCallback((tabId) => {
     if (tabId === AGENT_PILL_ID) useSearchStore.getState().setSearchMode('keyword');
     else closeTab(tabId);
-  };
+  }, [closeTab]);
 
   // Roving tabindex: only one pill is in the Tab order (the active one, else the first);
   // arrows move between pills, Enter/Space opens, Delete closes.
@@ -596,11 +601,11 @@ const TabDock = () => {
 
   // Picking a note in the list switches to it and closes the list; closing notes from it (their ✕)
   // leaves it open
-  const handleSelectTabFromMenu = (tabId) => {
+  const handleSelectTabFromMenu = useCallback((tabId) => {
     setIsHoldMenuOpen(false);
     setIsDockExpanded(true);
     setActiveTab(tabId);
-  };
+  }, [setActiveTab]);
 
   // Scroll the strip so a pill is fully in view, clear of the edge fades, moving as little as
   // possible. Evaluated every frame from the live layout, so it also follows a pill that is still
@@ -639,6 +644,7 @@ const TabDock = () => {
     if (e.button !== 0 || e.target.closest('button')) return;
     const el = tabsContainerRef.current;
     if (!el) return;
+    stopWheelScroll();
     stopMomentum();
     stopStripScroll();
     const startX = e.pageX;
@@ -676,36 +682,24 @@ const TabDock = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  // Vertical mouse wheel scrolls the strip horizontally, eased for notched wheels.
+  // Vertical mouse wheel scrolls the strip horizontally with the shared short glide
+  // (utils/horizontalWheel.js); drag/touch/programmatic scrolls stop the glide when they take over.
   // Native non-passive listener: React's onWheel is passive, so it can't stop the page scrolling too.
   const hasTabs = pillCount > 0;
   useEffect(() => {
     const el = tabsContainerRef.current;
-    if (!el) return;
-    let target = 0;
-    let lastWheelAt = -Infinity;
-
-    const onWheel = (e) => {
-      // Horizontal-dominant gestures (trackpads, tilt wheels) already scroll natively.
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-      const maxScroll = el.scrollWidth - el.clientWidth;
-      if (maxScroll <= 0) return;
-      e.preventDefault();
-      stopMomentum();
-      stopStripScroll();
-
-      const delta = e.deltaMode === 1 ? e.deltaY * WHEEL_LINE_PX : e.deltaY;
-      // Rapid notches accumulate onto the in-flight smooth-scroll target instead of the
-      // mid-animation position, so fast wheeling covers the full distance.
-      const base = e.timeStamp - lastWheelAt < WHEEL_CHAIN_MS ? target : el.scrollLeft;
-      lastWheelAt = e.timeStamp;
-      target = Math.max(0, Math.min(maxScroll, base + delta));
-      // Small deltas are trackpad-style continuous input: apply directly so it tracks the fingers.
-      el.scrollTo({ left: target, behavior: Math.abs(delta) >= WHEEL_NOTCH_MIN ? 'smooth' : 'auto' });
+    if (!el) return undefined;
+    const controller = attachHorizontalWheel(el, {
+      onWheelStart: () => {
+        stopMomentum();
+        stopStripScroll();
+      },
+    });
+    wheelScrollRef.current = controller;
+    return () => {
+      if (wheelScrollRef.current === controller) wheelScrollRef.current = null;
+      controller.destroy();
     };
-
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
   }, [hasTabs, stopMomentum, stopStripScroll]);
 
   // One pill in the strip: an open note's, or the agent's while its chat is open (the same pill,
@@ -807,17 +801,15 @@ const TabDock = () => {
     >
       <DockToast progress={progress} metrics={metrics} isCompact={isCompact} height={dockHeight} radius={dockRadius} />
 
-      <AnimatePresence>
-        {showHoldMenu && (
-          <HoldMenu
-            key="hold-menu"
-            openTabs={openTabs}
-            activeTabId={activeTabId}
-            onSelect={handleSelectTabFromMenu}
-            onClose={handleCloseTab}
-          />
-        )}
-      </AnimatePresence>
+      {/* Always mounted (memoized; hidden + inert while closed): opening only flips `open`, so the
+          unroll never waits on mounting the list. */}
+      <HoldMenu
+        open={showHoldMenu}
+        openTabs={openTabs}
+        activeTabId={activeTabId}
+        onSelect={handleSelectTabFromMenu}
+        onClose={handleCloseTab}
+      />
 
       {/* Dock */}
       <motion.div

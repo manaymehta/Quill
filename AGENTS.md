@@ -26,18 +26,17 @@ Project knowledge is maintained in the private Obsidian notes outside the repo (
 - **No AI attribution anywhere** — not in commits, PR titles, code comments or
   PR descriptions.
 - Do not add credentials to the repo, fixtures, or commits.
-- Commit only when asked to. Do not commit unrequested work.
+- Commit only when asked to.
 
 ## Decisions and scope
 
 - **Never cut, shrink or replace a feature without asking.** "Simpler" or "faster" is not a reason on its own. Decide by what is right; effort only decides the order of work.
-- Parked items are the owner's call; do not start them unasked.
 - If a requested change touches a documented decision, raise it before implementing rather than silently doing it.
-- For new Obsidian Quill docs, explain briefly why and ask first; for the codebase, notify the owner of any new files added and why.
+- For new Obsidian Quill docs, explain briefly why and ask first; for the codebase, notify the owner of any new files added.
 - When feedback says something looks or works badly, fix the underlying cause rather than deleting or reverting the feature. When asked to adjust UI, don't restyle unrelated visuals or alter tuned motion, without raising it first.
 - If a request is ambiguous or two changes conflict, surface the conflict and ask; never silently guess.
 - Check facts in the code before proposing changes, trace a fix through what it touches along with any downsides or trade-offs, and state anything left unverified.
-- Cut filler, not substance; keep relevant technical specifics and explain the reasoning or mechanism clearly when the task calls for it.
+- Cut filler, not substance; keep relevant technical specifics, describe what unfamiliar functions or internals do rather than dropping bare names, and explain the reasoning or mechanism clearly when the task calls for it.
 
 ## Testing, data and browsers
 

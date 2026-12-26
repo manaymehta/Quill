@@ -8,6 +8,7 @@ import ReviewList, { SplitChoices } from './ReviewList';
 import { FADE_IN, OpeningNoteContext, RISE_SPRING } from './agentStyles';
 import { RenderGuard } from './agentUi';
 import { useEdgeFade } from '../TabDock/useEdgeFade';
+import { useHorizontalWheel } from '../../hooks/useHorizontalWheel';
 
 // Markdown inside the agent's cream card, in the note card's style
 const markdownComponents = {
@@ -47,6 +48,7 @@ const Citations = ({ citations, onOpen }) => {
   const openingNoteId = useContext(OpeningNoteContext);
   const rowRef = useRef(null);
   const updateRowFade = useEdgeFade(rowRef, 'x', 12, citations.length);
+  useHorizontalWheel(rowRef);
   return (
   <div className="flex flex-col gap-2">
     <MetaLine>Sources</MetaLine>
@@ -116,14 +118,18 @@ const StagedCard = ({ staged, onOpenNote }) => {
   );
 };
 
-const StagedCards = ({ drafts, onOpenNote }) => (
-  <div className="flex flex-col gap-2">
-    <MetaLine>To review</MetaLine>
-    <div className="flex gap-2 overflow-x-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:grid sm:grid-cols-2 sm:overflow-visible">
-      {drafts.map((staged, idx) => <StagedCard key={`${staged.tabId}-${idx}`} staged={staged} onOpenNote={onOpenNote} />)}
+const StagedCards = ({ drafts, onOpenNote }) => {
+  const rowRef = useRef(null);
+  useHorizontalWheel(rowRef);
+  return (
+    <div className="flex flex-col gap-2">
+      <MetaLine>To review</MetaLine>
+      <div ref={rowRef} className="flex gap-2 overflow-x-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:grid sm:grid-cols-2 sm:overflow-visible">
+        {drafts.map((staged, idx) => <StagedCard key={`${staged.tabId}-${idx}`} staged={staged} onOpenNote={onOpenNote} />)}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 // Something arriving: rises a little and settles, growing from its own side
 const Arrive = ({ side, className, children, ...props }) => (

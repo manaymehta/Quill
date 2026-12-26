@@ -19,6 +19,14 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { MOBILE_QUERY, RAIL_ROOM_QUERY, SIDEBAR_COVERS_EDITOR_QUERY, SIDEBAR_DOCK_QUERY } from "../../constants/breakpoints";
 import { setKeyboardOverlaysContent } from "../../utils/virtualKeyboard";
 
+// The particles freeze while a warning modal is up: its full-screen backdrop blur then filters a
+// still picture instead of re-blurring a moving canvas every frame. The modal dims and blurs them
+// anyway, and they carry on from the same spot when it closes.
+const PausedParticles = ({ paused }) => {
+    const modalOpen = useModalStore((s) => s.confirmModal.isOpen || s.folderDeleteModal.isOpen);
+    return <ParticleBackground isPaused={paused || modalOpen} />;
+};
+
 const MainLayout = () => {
     const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
     const toggleSidebar = useUIStore((state) => state.toggleSidebar);
@@ -114,7 +122,7 @@ const MainLayout = () => {
             data-sidebar-fullscreen={isEditorActive && isEditorFullscreen ? '' : undefined}
             data-sidebar-rail-hidden={isEditorActive && isRailRoomLacking ? '' : undefined}
         >
-            <ParticleBackground isPaused={isEditorActive || isAgentMode} />
+            <PausedParticles paused={isEditorActive || isAgentMode} />
             
             {/* Navbar rendered on normal pages at z-[100]; hidden while a note or the agent chat is
                 open, with a floating ☰ in its place (GlobalEditorOverlay) */}
@@ -172,6 +180,7 @@ const MainLayout = () => {
                 except over the agent chat, which is screen-wide, and over the editor while the
                 sidebar reaches its card (see sidebarCoversEditor). */}
             <div
+                data-render-blur=""
                 className={`fixed -inset-2 bg-black/60 backdrop-blur-[2px] z-[75] ${isSidebarDocked && !isAgentMode && !sidebarCoversEditor ? "hidden" : ""} transition-all ${isSidebarOpen ? "opacity-100 pointer-events-auto duration-[250ms] ease-[cubic-bezier(0.16,1,0.3,1)]" : "opacity-0 pointer-events-none duration-200 ease-[cubic-bezier(0.2,0,0,1)]"}`}
                 onClick={toggleSidebar}
             />

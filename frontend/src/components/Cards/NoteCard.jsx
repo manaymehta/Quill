@@ -130,6 +130,9 @@ const InnerNoteCard = memo(({
   }, [hasBeenVisible, isOverlay]);
 
   // Unified menu item configuration matching FolderCard context menu
+  // `instantClose`: the action opens a dialog that covers the screen, so the menu can vanish at once
+  // instead of playing the Framer exit (which would rewrite its transform every frame while the
+  // dialog opens). Items that stay on screen (Home, Rename, Color) keep the exit animation.
   const menuItems = isTrash ? [
     {
       label: "Restore Note",
@@ -143,7 +146,8 @@ const InnerNoteCard = memo(({
       icon: <MdDeleteForever size={14} />,
       onClick: () => onDelete && onDelete(),
       variant: "danger",
-      dividerBefore: true
+      dividerBefore: true,
+      instantClose: true
     }
   ] : [
     ...(folderId && folder && onToggleHome ? [{
@@ -156,13 +160,15 @@ const InnerNoteCard = memo(({
       label: "Folder",
       icon: <MdOutlineFolder size={14} />,
       onClick: () => setShowMovePicker(true),
-      dividerBefore: false
+      dividerBefore: false,
+      instantClose: true
     }] : []),
     ...(onArchive ? [{
       label: isArchived ? "Unarchive" : "Archive",
       icon: isArchived ? <MdOutlineUnarchive size={14} /> : <MdOutlineArchive size={14} />,
       onClick: () => onArchive && onArchive(),
-      dividerBefore: false
+      dividerBefore: false,
+      instantClose: true
     }] : []),
     ...(onDelete ? [{
       label: "Trash",
@@ -171,7 +177,8 @@ const InnerNoteCard = memo(({
         onDelete && onDelete();
       },
       variant: "danger",
-      dividerBefore: true
+      dividerBefore: true,
+      instantClose: true
     }] : [])
   ];
 
@@ -190,9 +197,12 @@ const InnerNoteCard = memo(({
           variants={shutterItemVariants}
           onClick={() => {
             setActiveDropdownNoteId(null);
+            // Drop the menu in the same render as its owner, so AnimatePresence never starts the
+            // Framer exit loop (scaleY/y) while the dialog is opening. See `instantClose` above.
+            if (item.instantClose) setCoords(null);
             item.onClick();
           }}
-          className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 text-left text-[13px] font-medium w-full ${
+          className={`flex items-center justify-between gap-3 px-2 py-[6px] rounded-xl cursor-pointer transition-colors duration-75 hover:duration-0 text-left text-[13px] font-medium w-full ${
             item.variant === 'danger'
               ? 'hover:bg-[#e85d56]/20 hover:text-[#e85d56] text-[#e85d56]'
               : item.variant === 'success'
@@ -322,7 +332,7 @@ const InnerNoteCard = memo(({
               </div>
             )}
             {tags && tags.map((t, idx) => (
-              <span key={idx} className="text-[12px] leading-[15px] sm:text-xs sm:leading-4 px-2 py-0.5 rounded-full bg-black/5 text-stone-600 font-semibold shrink-0 select-none no-card-click">
+              <span key={idx} className="text-[12px] leading-[15px] sm:text-xs sm:leading-4 px-2 py-0.5 rounded-full bg-black/5 text-stone-600 font-semibold shrink-0 select-none">
                 #{t}
               </span>
             ))}
@@ -338,7 +348,7 @@ const InnerNoteCard = memo(({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
-                className={`flex items-center gap-2 px-3 py-2 sm:gap-3 sm:px-3 md:px-4 md:py-2.5 bg-black/[0.06] hover:bg-black/[0.12] transition-all duration-200 ${idx !== 0 ? 'border-t border-stone-200/80' : ''}`}
+                className={`flex items-center gap-2 px-3 py-2 sm:gap-3 sm:px-3 md:px-4 md:py-2.5 bg-black/[0.06] hover:bg-black/[0.12] transition-all duration-200 hover:duration-0 ${idx !== 0 ? 'border-t border-stone-200/80' : ''}`}
               >
                 <MdArrowOutward size={18} className="hidden sm:block text-black/30 flex-shrink-0 group-hover:text-black/50 transition-colors" />
                 {preview.image && (
