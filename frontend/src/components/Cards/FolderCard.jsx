@@ -50,9 +50,10 @@ const FolderCard = ({
     // only "is MY menu open", so opening one folder's menu doesn't re-render every folder card
     const showDropdown = useFoldersStore((state) => state.activeDropdownFolderId === folder._id);
 
+    const isPending = Boolean(folder.isPending);
     const {
         attributes, listeners, setNodeRef, transform, transition, isDragging,
-    } = useSortable({ id: folder._id, disabled: isTrash || isOverlay });
+    } = useSortable({ id: folder._id, disabled: isTrash || isOverlay || isPending });
 
     const style = {
         transform: CSS.Translate.toString(transform),
@@ -248,7 +249,7 @@ const FolderCard = ({
             {...dragProps}
             onTouchStart={(e) => {
                 dragProps?.onTouchStart?.(e);
-                handleTouchStart(e);
+                if (!isPending) handleTouchStart(e);
             }}
             onTouchMove={(e) => {
                 dragProps?.onTouchMove?.(e);
@@ -263,7 +264,7 @@ const FolderCard = ({
                 handleTouchEnd(e);
             }}
             onClick={(e) => {
-                if (isOverlay) return;
+                if (isOverlay || isPending) return;
                 if (e.target.closest('.no-card-click') || isDragging) return;
                 if (isTrash) return;
                 const { activeDropdownNoteId, activeDropdownFolderId, setActiveDropdownNoteId, setActiveDropdownFolderId } = useFoldersStore.getState();
@@ -285,7 +286,7 @@ const FolderCard = ({
             onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (isOverlay || isDragging || showDropdown) return;
+                if (isOverlay || isPending || isDragging || showDropdown) return;
                 setCoords({ kind: contextMenuKind(e), x: e.clientX, y: e.clientY });
                 setActiveDropdownFolderId(folder._id);
             }}
@@ -294,10 +295,10 @@ const FolderCard = ({
             <div
                 onAnimationEnd={() => setShouldAnimate(false)}
                 style={showDropdown ? { zIndex: 40 } : undefined}
-                className={`group physical-folder-card cursor-pointer select-none flex flex-col justify-between transition-transform duration-200 ease-out [-webkit-touch-callout:none]
+                className={`group physical-folder-card select-none flex flex-col justify-between transition-transform duration-200 ease-out [-webkit-touch-callout:none]
                     ${showDropdown ? 'shadow-xl ring-1 ring-white/10' : ''}
                     ${shouldAnimate && !isOverlay ? 'animate-card-fade-in' : ''}
-                    ${isDragging ? 'opacity-30' : 'opacity-100'}
+                    ${isDragging ? 'opacity-30' : (isPending ? 'opacity-70 cursor-default' : 'opacity-100 cursor-pointer')}
                     ${isOverlay ? 'cursor-grabbing pointer-events-none' : ''}`}
             >
                 {/* Inner background absolute elements container */}
@@ -319,7 +320,7 @@ const FolderCard = ({
                     </div>
 
                     {/* Options Menu Button (compact, mobile-friendly) */}
-                    {!isOverlay && (
+                    {!isOverlay && !isPending && (
                         <div className="relative no-card-click">
                             <button
                                 onClick={(e) => {

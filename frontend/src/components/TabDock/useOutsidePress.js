@@ -22,6 +22,11 @@ export const useOutsidePress = (active, { isInside, onPress, ignore }) => {
     let disposed = false;
     let timer = null;
 
+    function onNextPress(e) {
+      if (!swallowClick) return;
+      if (e.type === 'pointerdown' && e.pointerType === 'touch') return;
+      stopSwallowing();
+    }
     function onClick(e) {
       if (!swallowClick) return;
       e.preventDefault();
@@ -31,16 +36,26 @@ export const useOutsidePress = (active, { isInside, onPress, ignore }) => {
     function stopSwallowing() {
       swallowClick = false;
       clearTimeout(timer);
+      document.removeEventListener('pointerdown', onNextPress, true);
+      document.removeEventListener('touchstart', onNextPress, true);
       if (disposed) document.removeEventListener('click', onClick, true);
+    }
+    function startSwallowing() {
+      swallowClick = true;
+      clearTimeout(timer);
+      timer = setTimeout(stopSwallowing, 600); // no click or next press followed (e.g. it became a drag)
+      // A new press starting before any click from the dismissed gesture means that gesture won't
+      // click (e.g. a cancelled touchstart suppresses click on Android/iOS); stop swallowing so the
+      // new tap isn't eaten within the 600ms window.
+      document.addEventListener('pointerdown', onNextPress, true);
+      document.addEventListener('touchstart', onNextPress, { capture: true, passive: true });
     }
     const press = (e) => {
       const { isInside: inside, onPress: dismiss, ignore: skip } = latest.current;
       if (skip?.(e) || inside(e.target)) return;
       if (e.cancelable) e.preventDefault();
       e.stopPropagation();
-      swallowClick = true;
-      clearTimeout(timer);
-      timer = setTimeout(stopSwallowing, 600); // no click followed (e.g. it became a drag)
+      startSwallowing();
       dismiss();
     };
     // Touch is handled at touchstart (cancelling a touch pointerdown doesn't stop the focus)
@@ -53,9 +68,14 @@ export const useOutsidePress = (active, { isInside, onPress, ignore }) => {
       disposed = true;
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('touchstart', press, { capture: true });
-      // Dismissing re-renders before the press's click arrives: keep the click listener until that
-      // click has been eaten (or the timer gives up).
-      if (!swallowClick) document.removeEventListener('click', onClick, true);
+      // Dismissing re-renders before the press's click arrives: keep the click listener (and the
+      // next-press reset listeners) until that click is eaten, a new press starts, or the timer
+      // gives up.
+      if (!swallowClick) {
+        document.removeEventListener('click', onClick, true);
+        document.removeEventListener('pointerdown', onNextPress, true);
+        document.removeEventListener('touchstart', onNextPress, true);
+      }
     };
   }, [active]);
 };

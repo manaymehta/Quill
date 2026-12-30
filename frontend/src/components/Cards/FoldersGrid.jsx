@@ -87,6 +87,8 @@ const FoldersGrid = ({
             const newIndex = folders.findIndex((f) => f._id === over.id);
 
             const newFolders = arrayMove(folders, oldIndex, newIndex);
+            // Temporary IDs aren't valid MongoDB ObjectIds yet; skip them from server reorder updates.
+            if (newFolders.some((f) => f.isPending)) return;
             const updates = newFolders.map((f, idx) => ({
                 _id: f._id,
                 orderIndex: idx

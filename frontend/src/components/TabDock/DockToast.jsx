@@ -111,7 +111,7 @@ const ToastCard = ({ toast, depth, isList, isStacked, rowPitch, frontWidth, prog
     } catch (err) {
       console.error('Toast undo error:', err);
     } finally {
-      dismissToast(toast.id);
+      dismissToast(toast.id, 'undo');
     }
   };
 
@@ -127,7 +127,7 @@ const ToastCard = ({ toast, depth, isList, isStacked, rowPitch, frontWidth, prog
       toast.onTap();
       return;
     }
-    dismissToast(toast.id);
+    dismissToast(toast.id, 'tap');
   };
 
   // Capsule width: springs to the current message's measured width. The first message jumps straight

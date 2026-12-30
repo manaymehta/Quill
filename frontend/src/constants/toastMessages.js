@@ -37,6 +37,41 @@ export const TOAST = {
     message: 'Note unarchived',
     type: 'success',
   },
+  NOTE_MOVED: {
+    label: 'Moved',
+    message: 'Note moved',
+    type: 'success',
+  },
+  NOTE_RESTORED: {
+    label: 'Restored',
+    message: 'Note restored',
+    type: 'success',
+  },
+  NOTE_DELETED_PERMANENT: {
+    label: 'Deleted permanently',
+    message: 'Note deleted permanently',
+    type: 'delete',
+  },
+  FOLDER_CREATED: {
+    label: 'Created',
+    message: 'Folder created',
+    type: 'success',
+  },
+  FOLDER_DELETED: {
+    label: 'Deleted',
+    message: 'Folder moved to Trash',
+    type: 'delete',
+  },
+  FOLDER_RESTORED: {
+    label: 'Restored',
+    message: 'Folder restored',
+    type: 'success',
+  },
+  FOLDER_DELETED_PERMANENT: {
+    label: 'Deleted permanently',
+    message: 'Folder deleted permanently',
+    type: 'delete',
+  },
 };
 
 export const MODAL_MESSAGES = {
@@ -60,13 +95,13 @@ export const MODAL_MESSAGES = {
   },
   PERMANENT_DELETE_NOTE: {
     title: 'Delete permanently?',
-    message: 'This cannot be undone. Are you sure you want to permanently delete this note?',
+    message: 'Deletes this note forever once the Undo toast closes (about 5 seconds).',
     confirmLabel: 'Delete forever',
     variant: 'danger',
   },
   PERMANENT_DELETE_FOLDER: (folderName) => ({
     title: 'Delete folder permanently?',
-    message: `Are you sure you want to permanently delete "${folderName}"? This action cannot be undone.`,
+    message: `Deletes "${folderName}" and its contents forever once the Undo toast closes (about 5 seconds).`,
     confirmLabel: 'Delete forever',
     variant: 'danger',
   }),

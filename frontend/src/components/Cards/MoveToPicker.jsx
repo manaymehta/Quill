@@ -25,7 +25,11 @@ const MoveToPicker = ({ isOpen, onClose, currentFolderId, onMove }) => {
     }, [flatTree, searchVal]);
 
     const handleSelect = (targetFolderId) => {
-        onMove(targetFolderId);
+        const normalizedTarget = targetFolderId ?? null;
+        const normalizedCurrent = currentFolderId ?? null;
+        if (normalizedTarget !== normalizedCurrent) {
+            onMove(targetFolderId);
+        }
         onClose();
     };
     if (!mounted) return null;
@@ -99,15 +103,19 @@ const MoveToPicker = ({ isOpen, onClose, currentFolderId, onMove }) => {
 
                     {filteredTree.map(folder => {
                         const isCurrent = currentFolderId === folder._id;
+                        const isPending = Boolean(folder.isPending);
                         return (
                             <button
                                 key={folder._id}
-                                onClick={() => handleSelect(folder._id)}
+                                disabled={isPending}
+                                onClick={() => { if (!isPending) handleSelect(folder._id); }}
                                 style={{ paddingLeft: `${folder.depth * 16 + 12}px` }}
-                                className={`w-full text-left py-2.5 pr-3 rounded-xl text-sm transition-all duration-200 flex items-center group cursor-pointer mt-0.5 ${
-                                    isCurrent
-                                        ? 'bg-[#4c2f2e]/60 text-[#e85d56] font-semibold'
-                                        : 'text-gray-300 hover:bg-[#282a2d]'
+                                className={`w-full text-left py-2.5 pr-3 rounded-xl text-sm transition-all duration-200 flex items-center group mt-0.5 ${
+                                    isPending
+                                        ? 'text-gray-400 opacity-60 cursor-default'
+                                        : isCurrent
+                                            ? 'bg-[#4c2f2e]/60 text-[#e85d56] font-semibold cursor-pointer'
+                                            : 'text-gray-300 hover:bg-[#282a2d] cursor-pointer'
                                 }`}
                             >
                                 <div 

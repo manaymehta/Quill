@@ -131,15 +131,20 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
         </div>
     );
 
+    const isPending = Boolean(folder.isPending);
     return (
         <div style={{ paddingLeft }} className="group relative">
             <div
-                onDoubleClick={(e) => { e.stopPropagation(); setIsEditing(true); }}
-                onTouchStart={handleTouchStart}
-                onTouchMove={handleTouchMove}
-                onTouchEnd={cancelLongPress}
-                onTouchCancel={cancelLongPress}
+                onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!isPending) setIsEditing(true);
+                }}
+                onTouchStart={isPending ? undefined : handleTouchStart}
+                onTouchMove={isPending ? undefined : handleTouchMove}
+                onTouchEnd={isPending ? undefined : cancelLongPress}
+                onTouchCancel={isPending ? undefined : cancelLongPress}
                 onClick={() => {
+                    if (isPending) return;
                     if (suppressClick.current) {
                         suppressClick.current = false;
                         return;
@@ -157,13 +162,14 @@ const FolderNode = ({ folder, expanded, onToggleExpand, activeFolderId, hierarch
                     }
                 }}
                 onContextMenu={(e) => {
+                    if (isPending) return;
                     if (isSidebarOpen && !isEditing) {
                         e.preventDefault();
                         e.stopPropagation();
                         openMenu({ kind: contextMenuKind(e), x: e.clientX, y: e.clientY });
                     }
                 }}
-                className={`flex items-center justify-between h-10 w-full rounded-lg cursor-pointer transition-colors duration-200 hover:duration-0 ${isActive ? 'bg-[#4c2f2e] text-[#e85d56]' : 'text-gray-300 hover:bg-[#282a2d]'} select-none [-webkit-touch-callout:none]`}
+                className={`flex items-center justify-between h-10 w-full rounded-lg transition-colors duration-200 hover:duration-0 ${isPending ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${isActive ? 'bg-[#4c2f2e] text-[#e85d56]' : 'text-gray-300 hover:bg-[#282a2d]'} select-none [-webkit-touch-callout:none]`}
             >
                 <div className="flex items-center justify-between w-full min-w-0 px-2">
                     <div className="flex items-center min-w-0 flex-1">
